@@ -1,1 +1,52 @@
+# Environment variables
 .env
+.env.*
+!.env.example
+
+# Runtime generated audio & data
+recordings/*
+!recordings/.gitkeep
+transcripts/*
+!transcripts/.gitkeep
+summaries/*
+!summaries/.gitkeep
+audio/*
+!audio/.gitkeep
+
+# Database & local sqlite files
+*.db
+*.sqlite
+*.sqlite3
+
+# Logs & profiling
+*.log
+*.prof
+*.pprof
+
+# Binary builds & C++ artifacts
+bin/
+build/
+dist/
+*.exe
+*.dll
+*.so
+*.dylib
+whisper/whisper.cpp/build/
+whisper/whisper.cpp/models/*.bin
+whisper/whisper.cpp/*.bin
+llama/llama.cpp/build/
+llama/llama.cpp/models/*/*.gguf
+
+# Model files
+*.bin
+*.gguf
+
+# Node / Frontend
+node_modules/
+desktop/client/frontend/dist/
+desktop/client/build/bin/
+
+# OS artifacts
+.DS_Store
+Thumbs.db
+server

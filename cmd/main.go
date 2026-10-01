@@ -10,7 +10,7 @@ import (
 	"example.com/internal/db"
 	"example.com/internal/db/sqlc"
 	"example.com/internal/handlers"
-	"example.com/internal/llama"
+	"example.com/internal/llm"
 	"example.com/internal/repository"
 	"example.com/internal/router"
 	"example.com/internal/services"
@@ -39,26 +39,34 @@ func main() {
 
 	LOGGER := config.InitLogger()
 
-	db, err := db.InitDatabase(&cfg.Database)
+	dbPool, err := db.InitDatabase(&cfg.Database)
 	if err != nil {
 		fmt.Printf("error initializing database: %v\n", err)
 		return
 	}
+	defer dbPool.Close()
+
+	// Initialize LLM service (Ollama or Gemini based on .env)
+	llmService, err := llm.NewLLMService(cfg.LLM)
+	if err != nil {
+		fmt.Printf("error initializing LLM service (%s): %v\n", cfg.LLM.Provider, err)
+		return
+	}
+	fmt.Printf("Initialized LLM Provider: %s\n", cfg.LLM.Provider)
 
 	// repositories
-	authRepository := repository.NewAuthRepository(db)
-	meetingRepository := repository.NewMeetingRepository(db)
-	transcriptRepository := repository.NewTranscriptRepository(db)
-	vectorRepository := repository.NewVectorRepository(db)
+	authRepository := repository.NewAuthRepository(dbPool)
+	meetingRepository := repository.NewMeetingRepository(dbPool)
+	transcriptRepository := repository.NewTranscriptRepository(dbPool)
+	vectorRepository := repository.NewVectorRepository(dbPool)
 
 	// services
 	fileService := services.NewFileService(storageDir, maxSize)
 	audioService := services.NewAudioService("", 5*time.Minute)
-	llamaService := llama.NewLlamaService()
-	transcribeService := services.NewTranscribeService(llamaService, vectorRepository, transcriptRepository)
+	transcribeService := services.NewTranscribeService(llmService, vectorRepository, transcriptRepository)
 	meetingService := dbservices.NewMeetingService(meetingRepository)
 	transcriptService := dbservices.NewTranscriptService(transcriptRepository)
-	authService := dbservices.NewAuthService(db, authRepository)
+	authService := dbservices.NewAuthService(dbPool, authRepository)
 
 	// handlers
 	authHandler := handlers.NewAuthHandler(authService)
@@ -66,20 +74,8 @@ func main() {
 	meetingHandler := handlers.NewMeetingHandler(meetingService)
 	transcriptHandler := handlers.NewTranscriptHandler(transcriptService, transcribeService)
 
-	if err := llamaService.StartLlamaAIServer(); err != nil {
-		fmt.Printf("Error starting llama server %s", err)
-		return
-	}
-
-	if err := llamaService.StartEmbeddingServer(); err != nil {
-		fmt.Printf("Error starting embedding server %s", err)
-		return
-	}
-
-	if err := router.New(sqlc.New(db), authHandler, recordingHandler, meetingHandler, transcriptHandler).Run(serverAddr); err != nil {
+	fmt.Printf("Starting HTTP server on %s ...\n", serverAddr)
+	if err := router.New(sqlc.New(dbPool), authHandler, recordingHandler, meetingHandler, transcriptHandler).Run(serverAddr); err != nil {
 		panic(err)
 	}
 }
-
-// Downloading whisper model command = .\models\download-ggml-model.cmd base.en
-// Build whisper command = "cmake -B build", "cmake --build build --config Release"

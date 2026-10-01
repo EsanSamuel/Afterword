@@ -12,8 +12,13 @@ import (
 func InitDatabase(cfg *config.DatabaseConfig) (*pgxpool.Pool, error) {
 	databaseUrl := cfg.Url
 	if databaseUrl == "" {
-		databaseUrl = fmt.Sprintf("postgres://%s:%s@%s:%s/%s?sslmode=%s",
-			cfg.User, cfg.Password, cfg.Host, cfg.Port, cfg.DBName, cfg.SSLMode)
+		if cfg.Password != "" {
+			databaseUrl = fmt.Sprintf("postgres://%s:%s@%s:%s/%s?sslmode=%s",
+				cfg.User, cfg.Password, cfg.Host, cfg.Port, cfg.DBName, cfg.SSLMode)
+		} else {
+			databaseUrl = fmt.Sprintf("postgres://%s@%s:%s/%s?sslmode=%s",
+				cfg.User, cfg.Host, cfg.Port, cfg.DBName, cfg.SSLMode)
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

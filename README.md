@@ -8,29 +8,29 @@
 
 ## Key Features
 
-- **Local High-Performance Speech-to-Text:** Transcribes audio locally using `whisper.cpp` (C++ GGML), eliminating cloud transcription latency and per-minute transcription costs.
-- **Neural Speaker Diarization:** Identifies speaker boundaries and turns using `pyannote.audio` 3.1.
+- **Local High-Performance Speech-to-Text:** Transcribes audio locally using `whisper.cpp` (C++ GGML) or `faster-whisper`, eliminating cloud transcription latency and per-minute transcription costs.
+- **Neural Speaker Diarization:** Identifies speaker boundaries and turns using `pyannote.audio` 3.1 with graceful single-speaker fallback.
 - **Temporal Alignment:** Matches Whisper timestamp offsets with Pyannote intervals to assign speaker labels to every segment.
 - **Runtime Inference Profiling:** Live telemetry measuring Whisper CPU usage, RAM RSS footprint, inference duration, and Real-Time Factor (RTF).
-- **Vector Embeddings & Semantic Search:** Generates 384-dimensional embeddings via a local `llama.cpp` embedding server (`bge-small-en-v1.5`) stored in PostgreSQL using `pgvector` for semantic transcript search and RAG Q&A.
-- **Action Items & Decisions Extraction:** Analyzes transcript chunks in parallel using Google Gemini to extract concrete decisions and action items with speaker attribution and timestamps.
+- **Flexible LLM Provider (Local Ollama or Cloud Gemini):** Switch between local models (**Ollama**) and cloud models (**Google Gemini**) seamlessly via `.env`.
+- **Vector Embeddings & Semantic Search:** Generates 384-dimensional embeddings (via Ollama `all-minilm` or Gemini `text-embedding-004`) stored in PostgreSQL using `pgvector` for semantic transcript search and RAG Q&A.
+- **Action Items & Decisions Extraction:** Analyzes transcript chunks in parallel using your configured LLM to extract concrete decisions and action items with speaker attribution and timestamps.
 - **Executive Meeting Synthesis:** Combines chunk-level summaries into a structured, executive summary covering Overview, Discussion Points, Decisions, Action Items, Open Questions, and Final Outcomes.
-- **Multi-Tenant Authentication & RBAC:** Organization-scoped multi-tenancy with secure `HttpOnly` session cookies and role-based permissions (`owner`, `admin`, `member`).
-- **Modern Desktop App:** Cross-platform desktop interface built with [Wails v2](https://wails.io/) and React/Vite, featuring synchronized audio playback, transcript search, speaker renaming, and task completion.
+- **Multi-Tenant Authentication & RBAC:** Organization-scoped multi-tenancy with secure `HttpOnly` session cookies and role-based permissions (`owner`, `admin`, `member`, `viewer`).
+- **Cross-Platform Desktop & Web Client:** Desktop interface built with [Wails v2](https://wails.io/) and React/Vite, featuring synchronized audio playback, transcript search, speaker renaming, and task completion.
 
 ---
 
 ## Requirements
 
-- **Operating System:** Windows 10/11 (x64)
-- **Go:** 1.26+ installed
-- **C/C++ Build Toolchain:** CMake and Visual Studio C++ Build Tools (or MinGW) for compiling `whisper.cpp` and `llama.cpp`
-- **FFmpeg:** Installed and added to system `PATH` (`ffmpeg -version`)
-- **Python:** Python 3.10+ with `torch`, `soundfile`, and `pyannote.audio`
-- **PostgreSQL:** Version 15+ with the `pgvector` extension enabled
-- **Hugging Face Account:** User Access Token with accepted terms for [pyannote/speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1) and [pyannote/segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0)
-- **Google Gemini API Key:** For meeting summarization, decision extraction, and RAG Q&A ([Google AI Studio](https://aistudio.google.com/))
-- **Wails CLI (Optional for desktop client):** `go install github.com/wailsapp/wails/v2/cmd/wails@latest` and Node.js 18+
+- **Operating System:** Ubuntu / Linux (WSL2 supported) or Windows 10/11 (x64)
+- **Go:** 1.24+ (Go 1.26 recommended)
+- **PostgreSQL:** Version 15+ with the `pgvector` extension installed
+- **FFmpeg:** Installed and reachable in system `PATH` (`ffmpeg -version`)
+- **Python:** Python 3.10+ with `soundfile` (and optionally `torch` + `pyannote.audio` for neural diarization)
+- **Local AI (Default):** [Ollama](https://ollama.com/) with `llama3.1` and `all-minilm` models
+- **Cloud AI (Optional):** Google Gemini API key ([Google AI Studio](https://aistudio.google.com/))
+- **Node.js 18+ & Wails CLI (Optional):** For desktop client development (`go install github.com/wailsapp/wails/v2/cmd/wails@latest`)
 
 ---
 
@@ -38,126 +38,174 @@
 
 ### 1. Clone Repository and Submodules
 
-Clone the repository recursively to fetch `whisper.cpp` and `llama.cpp`:
+Clone the repository recursively to fetch `whisper.cpp`:
 
-```powershell
+```bash
 git clone --recurse-submodules <repository-url>
-cd ai_note_taker
+cd AI-meeting-note-taker
 ```
 
-If already cloned without submodules, initialize them:
+If already cloned without submodules:
 
-```powershell
+```bash
 git submodule update --init --recursive
 ```
+
+---
 
 ### 2. Configure Environment Variables
 
 Copy the example configuration file:
 
-```powershell
-copy env.example .env
+```bash
+cp .env.example .env
+# On Windows PowerShell:
+# copy .env.example .env
 ```
 
-Open `.env` and fill in your values (see [env.example](env.example) for documentation on every parameter):
+Edit `.env` to configure your database and chosen LLM provider:
 
 ```dotenv
+# Server
 SERVER_PORT=8080
 SERVER_ENV=development
-DB_URL=postgresql://postgres:postgres@localhost:5432/ai_note_taker?sslmode=disable
-RECORDINGS_DIR=./recordings
-MAX_RECORDING_BYTES=104857600
-HF_TOKEN=hf_your_huggingface_token
-GEMINI_API_KEY=your_gemini_api_key
+
+# Database (PostgreSQL + pgvector)
+DB_HOST=localhost
+DB_PORT=5432
+DB_NAME=meeting_notes
+DB_USER=postgres
+DB_PASSWORD=
+DB_SSL_MODE=disable
+
+# LLM Provider ("ollama" or "gemini")
+LLM_PROVIDER=ollama
+
+# Ollama Settings (Default Local Provider)
+OLLAMA_BASE_URL=http://localhost:11434
+OLLAMA_MODEL=llama3.1
+OLLAMA_EMBED_MODEL=all-minilm
+
+# Gemini Settings (Optional Cloud Provider)
+GEMINI_API_KEY=
+GEMINI_MODEL=gemini-2.5-pro
+
+# Speech Transcription
+TRANSCRIPTION_PROVIDER=whisper
+WHISPER_MODEL=base
+WHISPER_CLI_PATH=
+WHISPER_MODEL_PATH=
+
+# Diarization (Optional Hugging Face Token)
+HF_TOKEN=
 ```
 
-### 3. Install Python Dependencies
+---
 
-Install the packages required for neural speaker diarization:
+### 3. Database Setup (PostgreSQL + pgvector)
 
-```powershell
-py -m pip install torch soundfile pyannote.audio
+Ensure PostgreSQL has the `vector` extension installed, create the `meeting_notes` database, and apply migrations:
+
+#### Ubuntu / WSL:
+```bash
+# Install PostgreSQL and pgvector package
+sudo apt-get update
+sudo apt-get install -y postgresql postgresql-18-pgvector
+
+# Create database and activate vector extension
+sudo -u postgres psql -c "CREATE DATABASE meeting_notes;"
+sudo -u postgres psql -d meeting_notes -c "CREATE EXTENSION IF NOT EXISTS vector;"
+
+# Run migrations
+for f in $(ls -v internal/db/migrations/*.up.sql); do
+  psql -h localhost -U postgres -d meeting_notes -f "$f"
+done
 ```
 
-### 4. Build Whisper.cpp and Download Model
+---
 
-Build the `whisper-cli` executable:
+### 4. Setup Ollama (Local AI Models)
 
+Install [Ollama](https://ollama.com/) and pull the models used for summarization and vector embeddings:
+
+```bash
+# Pull chat/summarization model
+ollama pull llama3.1
+
+# Pull 384-dimensional embedding model (matches PostgreSQL vector schema)
+ollama pull all-minilm
+```
+
+> **Note for WSL Users:** If Ollama is running on the Windows host while the Go backend runs in WSL, either set `OLLAMA_HOST=0.0.0.0:11434` in Windows, run the provided TCP bridge (`python proxy.py`), or set `OLLAMA_BASE_URL` to your Windows host IP in `.env`.
+
+---
+
+### 5. Build Whisper.cpp (Local Speech-to-Text)
+
+Compile the `whisper-cli` binary and download the model:
+
+#### Linux / Ubuntu / WSL:
+```bash
+cd whisper/whisper.cpp
+cmake -B build
+cmake --build build --target whisper-cli -j 4
+bash ./models/download-ggml-model.sh base
+cd ../..
+```
+
+#### Windows:
 ```powershell
 cd whisper\whisper.cpp
 cmake -B build
 cmake --build build --config Release
-.\models\download-ggml-model.cmd tiny.en
+.\models\download-ggml-model.cmd base
 cd ..\..
 ```
 
-The service expects:
-- Executable: `whisper/whisper.cpp/build/bin/Release/whisper-cli.exe`
-- Model: `whisper/whisper.cpp/ggml-tiny.en.bin`
+The application automatically locates the binary at `whisper/whisper.cpp/build/bin/whisper-cli` (or `Release/whisper-cli.exe` on Windows).
 
-### 5. Build LLaMA.cpp Submodule
-
-Build the `llama-server` binary used for local embeddings and completions:
-
-```powershell
-cd llama\llama.cpp
-cmake -B build
-cmake --build build --config Release
-cd ..\..
-```
-
-The service expects:
-- Executable: `llama/llama.cpp/build/bin/llama-server.exe`
-- Embedding model: `llama/llama.cpp/models/embedding/bge-small-en-v1.5-q4_k_m.gguf`
-- Chat model: `llama/llama.cpp/models/qwen/qwen2.5-1.5b-instruct-q4_k_m.gguf`
-
-### 6. Database Setup & Migrations
-
-Ensure PostgreSQL has the `vector` extension installed. Run the migrations in `internal/db/migrations/` sequentially (e.g. using `golang-migrate`):
-
-```powershell
-# Using golang-migrate
-migrate -database "postgresql://postgres:postgres@localhost:5432/ai_note_taker?sslmode=disable" -path internal/db/migrations up
-```
+*(Alternative: You can also use Python-based transcription via `pip install faster-whisper`; the system will automatically fall back to [`python/transcribe.py`](python/transcribe.py)).*
 
 ---
 
 ## Running the Application
 
-### Start the Backend Service
+### 1. Start the Backend Service
 
-Always run from the project root so relative binary and model paths resolve correctly:
+Always run from the project root directory:
 
-```powershell
-go run .\cmd
+```bash
+go run ./cmd
 ```
 
 On startup, the backend automatically:
 1. Connects to PostgreSQL and verifies the connection pool.
-2. Spawns the local `llama.cpp` Chat Server on `http://localhost:8083`.
-3. Spawns the local `llama.cpp` Embedding Server on `http://localhost:8082`.
+2. Initializes the configured LLM provider (**Ollama** or **Gemini**).
+3. Verifies Whisper transcription binary and models.
 4. Starts the Gin HTTP server on `http://localhost:8080`.
 
 Verify server health:
 
-```powershell
-Invoke-RestMethod http://localhost:8080/health
+```bash
+curl http://localhost:8080/health
 # Returns: {"status":"ok"}
 ```
 
-### Run the Desktop Client (Wails)
+---
+
+### 2. Run the Desktop Client (Wails / React)
 
 In a separate terminal:
 
-```powershell
-cd desktop\client
+```bash
+cd desktop/client
 wails dev
 ```
 
 Alternatively, run the web frontend in standalone Vite dev mode:
 
-```powershell
-cd desktop\client\frontend
+```bash
+cd desktop/client/frontend
 npm install
 npm run dev
 ```
@@ -166,9 +214,32 @@ The Vite dev server will run on `http://localhost:5173`.
 
 ---
 
+## Switching AI Providers
+
+Switching between local and cloud AI is controlled entirely via `.env`:
+
+### Run with Local Models (Ollama)
+```dotenv
+LLM_PROVIDER=ollama
+OLLAMA_BASE_URL=http://localhost:11434
+OLLAMA_MODEL=llama3.1
+OLLAMA_EMBED_MODEL=all-minilm
+```
+
+### Run with Google Gemini Cloud
+```dotenv
+LLM_PROVIDER=gemini
+GEMINI_API_KEY=your_gemini_api_key_here
+GEMINI_MODEL=gemini-2.5-pro
+```
+
+Restart the server after updating `.env`.
+
+---
+
 ## REST API Overview
 
-All protected routes require an active session cookie set upon login.
+Protected routes require an active session cookie obtained via `/api/v1/auth/login`.
 
 ### Authentication (`/api/v1/auth`)
 - `POST /api/v1/auth/setup`: Create the initial organization and owner account.
@@ -181,7 +252,7 @@ All protected routes require an active session cookie set upon login.
 - `PATCH /api/v1/auth/users/:id/role`: Change user role (`admin`, `member`).
 
 ### Recordings & Processing (`/api/v1/recordings`)
-- `POST /api/v1/recordings`: Upload audio/video recording (multipart field: `recording`). Runs audio extraction, Whisper STT, Pyannote diarization, chunk embeddings, and Gemini summarization.
+- `POST /api/v1/recordings`: Upload audio/video recording (multipart field: `recording`). Executes audio extraction, Whisper STT, diarization, chunk embeddings, and LLM summarization.
 - `POST /api/v1/recordings/:id/generate-ai-results`: Re-trigger AI analysis, chunk embeddings, decisions, and action item generation on an existing meeting.
 
 ### Meetings & Outcomes (`/api/v1/meetings`)
@@ -198,46 +269,48 @@ All protected routes require an active session cookie set upon login.
 - `GET /api/v1/meetings/:id/transcript-segments`: List timestamped speaker segments.
 - `PUT /api/v1/meetings/:id/transcript-segments/update-speakers`: Batch rename speaker labels (e.g., replace `SPEAKER_00` with `Alice`).
 - `PUT /api/v1/transcript-segments/:id`: Update a transcript segment's text.
+- `DELETE /api/v1/transcript-segments/:id`: Delete a transcript segment.
 
 ---
 
 ## Project Structure
 
 ```text
-cmd/                     # Go application entrypoint
+cmd/                     # Go application entrypoint (main.go)
 internal/
   auth/                  # Password hashing & token utilities
-  config/                # Config loader, Gemini AI client, Sensory logger
+  config/                # Environment loader & system configuration
   db/                    # PostgreSQL pool, SQL migrations, sqlc queries
-  diarization/           # Python pyannote.audio runner
+  diarization/           # Python pyannote.audio runner with fallback
   handlers/              # HTTP request handlers (Auth, Meeting, Recording, Transcript)
   inference/             # Whisper runtime telemetry (CPU, RAM, RTF via gopsutil)
-  llama/                 # llama.cpp server management (embedding & LLM endpoints)
+  llm/                   # Unified LLM & embedding abstraction (Ollama & Gemini)
   middleware/            # Session auth & role-based access control
   repository/            # Repository pattern wrapping sqlc queries
   router/                # Gin router setup and CORS configuration
   services/              # Core business services (Audio, File, Transcribe, DB services)
-  transcription/         # Speech-to-text runners (Whisper & AssemblyAI)
+  transcription/         # Speech-to-text runner & cloud fallback
 desktop/
   client/                # Wails v2 desktop application & React/Vite frontend
-python/                  # Python speaker diarization script (diarize.py)
-whisper/whisper.cpp/     # Whisper C++ submodule
-llama/llama.cpp/         # LLaMA & embedding C++ submodule
+python/
+  diarize.py             # Neural speaker diarization script (pyannote.audio)
+  transcribe.py          # Faster-Whisper / OpenAI Whisper fallback script
+whisper/whisper.cpp/     # Whisper C++ submodule & local models
 audio/                   # Extracted 16kHz WAV audio files
-recordings/              # Incoming uploaded media storage
-transcripts/             # Merged transcript JSON caches
+recordings/              # Incoming uploaded media storage (transient)
+transcripts/             # Merged transcript segment cache
 summaries/               # Meeting analysis and summary JSON outputs
 architecture.md          # Comprehensive architecture and technical documentation
-env.example              # Documented environment variable template
+.env.example             # Documented environment variable template
 ```
 
 ---
 
 ## Troubleshooting
 
-- **Whisper executable not found:** Build `whisper.cpp` with the `Release` configuration and always start the backend service from the repository root.
-- **Whisper model not found:** Ensure `ggml-tiny.en.bin` was downloaded into `whisper/whisper.cpp/`.
-- **Diarization failed:** Verify Python 3 is installed, packages (`torch`, `soundfile`, `pyannote.audio`) are present in your active environment, and your `HF_TOKEN` has accepted terms for `pyannote/speaker-diarization-3.1`.
-- **Database connection error:** Ensure PostgreSQL is running, the database exists, and the `vector` extension is enabled (`CREATE EXTENSION IF NOT EXISTS vector;`).
-- **Embedding server error:** Verify that `llama/llama.cpp/build/bin/llama-server.exe` was compiled and `llama/llama.cpp/models/embedding/bge-small-en-v1.5-q4_k_m.gguf` exists.
-- **FFmpeg extraction failed:** Verify `ffmpeg.exe` is installed and reachable on system `PATH`.
+- **Whisper executable not found:** Build `whisper.cpp` using CMake or ensure `faster-whisper` is installed in your Python environment. You can explicitly set `WHISPER_CLI_PATH` in `.env`.
+- **Whisper model not found:** Ensure `ggml-base.bin` exists in `whisper/whisper.cpp/` or `whisper/whisper.cpp/models/`, or set `WHISPER_MODEL_PATH` in `.env`.
+- **Ollama connection refused:** Ensure the Ollama daemon is running (`ollama serve` or Ollama desktop app) and that models `llama3.1` and `all-minilm` are pulled (`ollama list`).
+- **Database connection error:** Ensure PostgreSQL is running, the database exists (`meeting_notes`), and the `vector` extension is enabled (`CREATE EXTENSION IF NOT EXISTS vector;`).
+- **FFmpeg extraction failed:** Verify `ffmpeg` is installed and reachable via `ffmpeg -version`.
+- **Diarization warnings:** If `HF_TOKEN` is not set or unauthorized for `pyannote/speaker-diarization-3.1`, the system gracefully assigns segments to `SPEAKER_00` without failing the pipeline.

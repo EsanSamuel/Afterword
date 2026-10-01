@@ -15,13 +15,31 @@ type Segment struct {
 }
 
 func RunDiarization(audioPath string) ([]Segment, error) {
-	hf_token := os.Getenv("HF_TOKEN")
-	cmd := exec.Command("py", "python/diarize.py", audioPath, hf_token)
+	hfToken := os.Getenv("HF_TOKEN")
+	if hfToken == "" {
+		return []Segment{
+			{Start: 0, End: 999999, Speaker: "SPEAKER_00"},
+		}, nil
+	}
+
+	pythonCmd := "python3"
+	if _, err := exec.LookPath("python3"); err != nil {
+		if _, err := exec.LookPath("py"); err == nil {
+			pythonCmd = "py"
+		} else if _, err := exec.LookPath("python"); err == nil {
+			pythonCmd = "python"
+		}
+	}
+
+	cmd := exec.Command(pythonCmd, "python/diarize.py", audioPath, hfToken)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("diarization failed: %v — stderr: %s", err, stderr.String())
+		fmt.Printf("Diarization warning: %v (stderr: %s). Falling back to single speaker.\n", err, stderr.String())
+		return []Segment{
+			{Start: 0, End: 999999, Speaker: "SPEAKER_00"},
+		}, nil
 	}
 
 	var diarizedSegments []Segment

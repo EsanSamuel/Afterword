@@ -11,9 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"example.com/internal/config"
 	"example.com/internal/diarization"
-	"example.com/internal/llama"
+	"example.com/internal/llm"
 	"example.com/internal/repository"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -140,14 +139,14 @@ type TranscribeService interface {
 }
 
 type transcribeService struct {
-	llama          llama.LlamaService
+	llm            llm.LLMService
 	vector         repository.VectorRepository
 	transcriptRepo repository.TranscriptRepository
 }
 
-func NewTranscribeService(llama llama.LlamaService, vector repository.VectorRepository, transcriptRepo repository.TranscriptRepository) TranscribeService {
+func NewTranscribeService(llmSvc llm.LLMService, vector repository.VectorRepository, transcriptRepo repository.TranscriptRepository) TranscribeService {
 	return &transcribeService{
-		llama:          llama,
+		llm:            llmSvc,
 		vector:         vector,
 		transcriptRepo: transcriptRepo,
 	}
@@ -162,26 +161,116 @@ func (s *transcribeService) ConvertTranscribedJsonToStruct(jsonData []byte) (*Wh
 	return &output, nil
 }
 
-func (s *transcribeService) TranscribeWAV(audioPath, audioID, modelPath string) (TranscriptionResult, error) {
-	binPath := filepath.Join("whisper", "whisper.cpp", "build", "bin", "Release", "whisper-cli.exe")
-
-	cmd := exec.Command(binPath, "-m", modelPath, "-f", audioPath, "-oj")
-
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-
-	if err := cmd.Run(); err != nil {
-		return TranscriptionResult{}, fmt.Errorf("whisper failed: %v: %s", err, stderr.String())
+func fileExists(path string) bool {
+	if path == "" {
+		return false
 	}
-
-	pid := cmd.Process.Pid
-
-	outputFilePath := audioPath + ".json"
-	data, err := os.ReadFile(outputFilePath)
+	info, err := os.Stat(path)
 	if err != nil {
-		return TranscriptionResult{}, fmt.Errorf("reading whisper output at %s (stderr: %s): %w", outputFilePath, stderr.String(), err)
+		return false
 	}
-	return TranscriptionResult{Result: string(data), Pid: pid}, nil
+	return !info.IsDir()
+}
+
+func resolvePython() string {
+	candidates := []string{"python3", "py", "python"}
+	for _, c := range candidates {
+		if p, err := exec.LookPath(c); err == nil {
+			return p
+		}
+	}
+	return "python3"
+}
+
+func (s *transcribeService) TranscribeWAV(audioPath, audioID, modelPath string) (TranscriptionResult, error) {
+	// 1. Resolve Whisper CLI path
+	cliPath := os.Getenv("WHISPER_CLI_PATH")
+	if cliPath == "" {
+		candidates := []string{
+			filepath.Join("whisper", "whisper.cpp", "build", "bin", "whisper-cli"),
+			filepath.Join("whisper", "whisper.cpp", "build", "bin", "Release", "whisper-cli.exe"),
+			filepath.Join("whisper", "whisper.cpp", "build", "bin", "whisper-cli.exe"),
+		}
+		for _, c := range candidates {
+			if fileExists(c) {
+				cliPath = c
+				break
+			}
+		}
+		if cliPath == "" {
+			if p, err := exec.LookPath("whisper-cli"); err == nil {
+				cliPath = p
+			}
+		}
+	}
+
+	// 2. Resolve Model Path
+	resolvedModelPath := modelPath
+	if resolvedModelPath == "" || !fileExists(resolvedModelPath) {
+		if envModel := os.Getenv("WHISPER_MODEL_PATH"); envModel != "" && fileExists(envModel) {
+			resolvedModelPath = envModel
+		} else {
+			modelCandidates := []string{
+				filepath.Join("whisper", "whisper.cpp", "models", "ggml-base.bin"),
+				filepath.Join("whisper", "whisper.cpp", "ggml-base.bin"),
+				filepath.Join("whisper", "whisper.cpp", "models", "ggml-tiny.en.bin"),
+				filepath.Join("whisper", "whisper.cpp", "ggml-tiny.en.bin"),
+			}
+			for _, m := range modelCandidates {
+				if fileExists(m) {
+					resolvedModelPath = m
+					break
+				}
+			}
+		}
+	}
+
+	// 3. If whisper-cli and model file are found, run whisper-cli
+	if cliPath != "" && fileExists(resolvedModelPath) {
+		cmd := exec.Command(cliPath, "-m", resolvedModelPath, "-f", audioPath, "-oj")
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+
+		if err := cmd.Run(); err != nil {
+			return TranscriptionResult{}, fmt.Errorf("whisper-cli failed: %v: %s", err, stderr.String())
+		}
+
+		pid := 0
+		if cmd.Process != nil {
+			pid = cmd.Process.Pid
+		}
+
+		outputFilePath := audioPath + ".json"
+		data, err := os.ReadFile(outputFilePath)
+		if err != nil {
+			return TranscriptionResult{}, fmt.Errorf("reading whisper output at %s (stderr: %s): %w", outputFilePath, stderr.String(), err)
+		}
+		return TranscriptionResult{Result: string(data), Pid: pid}, nil
+	}
+
+	// 4. Fallback to python/transcribe.py if whisper-cli is not available
+	pythonPath := resolvePython()
+	scriptPath := filepath.Join("python", "transcribe.py")
+	if fileExists(scriptPath) && pythonPath != "" {
+		modelName := os.Getenv("WHISPER_MODEL")
+		if modelName == "" {
+			modelName = "base"
+		}
+		cmd := exec.Command(pythonPath, scriptPath, audioPath, modelName)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			return TranscriptionResult{}, fmt.Errorf("python transcribe failed: %v (stderr: %s)", err, stderr.String())
+		}
+		pid := 0
+		if cmd.Process != nil {
+			pid = cmd.Process.Pid
+		}
+		return TranscriptionResult{Result: string(out), Pid: pid}, nil
+	}
+
+	return TranscriptionResult{}, fmt.Errorf("neither whisper-cli nor python transcriber found; build whisper.cpp or install faster-whisper")
 }
 
 func overlap(start1, end1, start2, end2 float64) float64 {
@@ -196,7 +285,7 @@ func (s *transcribeService) MergeTranscriptionWithDiarization(transcription *Whi
 	merged := make([]MergedSegment, 0, len(transcription.Transcription))
 
 	for _, w := range transcription.Transcription {
-		bestSpeaker := "unknown"
+		bestSpeaker := "SPEAKER_00"
 		bestOverlap := 0.0
 
 		for _, d := range diarizationSegments {
@@ -276,20 +365,21 @@ func (s *transcribeService) ChunkTranscript(segments []MergedSegment, maxDuratio
 
 	for _, chunk := range chunks {
 		chunkString := FormatChunk(chunk)
-		embedding, err := s.llama.GenerateEmbedding(chunkString)
+		embedding, err := s.llm.GenerateEmbedding(ctx, chunkString)
 		if err != nil {
-			fmt.Printf("Error generating embedding %s", err)
+			fmt.Printf("Error generating embedding: %v\n", err)
 			return nil
 		}
 
-		fmt.Println(embedding, len(embedding))
-
-		_, err = s.vector.CreateVector(ctx, repository.CreateTranscriptVectorEmbeddingParams{MeetingID: pgtype.UUID{Bytes: meetingID, Valid: true}, Chunk: chunkString, Embedding: pgvector.NewVector(embedding)})
+		_, err = s.vector.CreateVector(ctx, repository.CreateTranscriptVectorEmbeddingParams{
+			MeetingID: pgtype.UUID{Bytes: meetingID, Valid: true},
+			Chunk:     chunkString,
+			Embedding: pgvector.NewVector(embedding),
+		})
 		if err != nil {
-			fmt.Printf("Error creating vector to db %s", err)
+			fmt.Printf("Error saving vector to db: %v\n", err)
 			return nil
 		}
-
 	}
 	return chunks
 }
@@ -311,6 +401,19 @@ func FormatChunk(chunk TranscriptChunk) string {
 	return b.String()
 }
 
+func cleanJSONResponse(raw string) string {
+	s := strings.TrimSpace(raw)
+	if strings.HasPrefix(s, "```json") {
+		s = strings.TrimPrefix(s, "```json")
+	} else if strings.HasPrefix(s, "```") {
+		s = strings.TrimPrefix(s, "```")
+	}
+	if strings.HasSuffix(s, "```") {
+		s = strings.TrimSuffix(s, "```")
+	}
+	return strings.TrimSpace(s)
+}
+
 func (s *transcribeService) SummarizeTranscripts(transcriptChunks []TranscriptChunk, audioID string, meetingID uuid.UUID) ([]MeetingAnalysis, error) {
 	if len(transcriptChunks) == 0 {
 		return []MeetingAnalysis{}, fmt.Errorf("no transcript chunks provided for summarization")
@@ -320,14 +423,6 @@ func (s *transcribeService) SummarizeTranscripts(transcriptChunks []TranscriptCh
 	results := make(chan SummarizationResult, len(transcriptChunks))
 
 	for i, chunk := range transcriptChunks {
-		fmt.Printf(
-			"Processing chunk %d: %.2f to %.2f with %d segments\n",
-			i+1,
-			chunk.Start,
-			chunk.End,
-			len(chunk.Segments),
-		)
-
 		formattedChunks := FormatChunk(chunk)
 		prompt := fmt.Sprintf(`You are a meeting analysis assistant.
 
@@ -373,15 +468,13 @@ Rules:
 Transcript: %v`, formattedChunks)
 
 		go func(index int, prompt string) {
-			//summarizedTranscript, err := s.llama.SummarizeText(prompt)
-			summarizedTranscript, err := config.Ai(prompt)
+			summarizedTranscript, err := s.llm.Generate(context.Background(), prompt)
 			if err != nil {
 				fmt.Printf("Error summarizing transcript chunk: %v\n", err)
 				results <- SummarizationResult{Index: index, Err: err}
 				return
 			}
-			fmt.Println(summarizedTranscript)
-			results <- SummarizationResult{Index: index, Summary: summarizedTranscript}
+			results <- SummarizationResult{Index: index, Summary: cleanJSONResponse(summarizedTranscript)}
 		}(i, prompt)
 	}
 
@@ -406,7 +499,7 @@ Transcript: %v`, formattedChunks)
 		var summaryStruct MeetingAnalysis
 		err := json.Unmarshal([]byte(summary), &summaryStruct)
 		if err != nil {
-			return nil, fmt.Errorf("failed to unmarshal meeting analysis: %w", err)
+			return nil, fmt.Errorf("failed to unmarshal meeting analysis: %w (content: %s)", err, summary)
 		}
 		analyses = append(analyses, summaryStruct)
 	}
@@ -438,72 +531,38 @@ You will receive multiple summaries generated from different chunks of the same 
 
 IMPORTANT:
 - The summaries are chronological chunks of the same meeting.
-- Do NOT treat each chunk as a separate meeting.
-- Combine related information across chunks.
-- Remove repetitive information.
-- Preserve important details, decisions, action items, questions, conclusions, and context.
+- The output must read like a single unified meeting summary, NOT a collection of separate notes.
+- Do not repeat topics simply because they appeared in multiple chunks. Consolidate them logically.
 - Do not invent information that is not present in the provided summaries.
-- If a piece of information is uncertain or incomplete, do not guess.
-- Preserve speaker names when they are provided.
-- If speaker names are unavailable, use the speaker identifiers provided.
-- When the same topic appears in multiple chunks, merge the information into one coherent section.
-- Do not simply concatenate the summaries.
-- Produce a natural, readable summary that represents the meeting as a whole.
 
-Your final summary should include the following sections:
+FORMAT YOUR RESPONSE EXACTLY AS FOLLOWS:
 
-1. OVERVIEW
-Provide a concise but informative description of what the entire meeting was about, including its main purpose and outcome.
+# Meeting Summary
 
-2. DETAILED DISCUSSION
-Describe the major topics discussed during the meeting in logical order rather than simply listing the chunk summaries.
-For each important topic:
-- Explain what was discussed.
-- Include relevant details.
-- Identify who raised or discussed the topic when that information is available.
-- Include important arguments, explanations, concerns, or suggestions.
+## 1. Overview
+A high-level summary (2-4 sentences) stating the primary purpose of the meeting and the main topics discussed.
 
-3. KEY DECISIONS
-List the decisions or agreements reached during the meeting.
-For each decision:
-- State the decision clearly.
-- Identify who was involved when known.
-- Include relevant context.
+## 2. Key Discussion Points
+Describe the major topics discussed during the meeting in logical order.
 
-4. ACTION ITEMS
-Identify concrete tasks that need to be completed after the meeting.
-For each action item, include:
-- Task
-- Assigned person, if explicitly stated
-- Deadline, if explicitly stated
-- Status, if it can be determined
+## 3. Decisions Made
+List all final decisions confirmed during the meeting in bullet points. If no decisions were made, state "None recorded."
 
-Do not invent an assignee or deadline.
+## 4. Action Items
+List every concrete task assigned or agreed upon. Use the following format for each item:
+- **[Assignee]** Task description
 
-5. IMPORTANT POINTS
-List important facts, requirements, concerns, observations, or conclusions that should not be forgotten.
+## 5. Open Questions / Next Steps
+List any unresolved issues or planned follow-ups mentioned.
 
-6. OPEN QUESTIONS
-List questions or issues that remain unresolved at the end of the meeting.
-If there are no unresolved questions, state that clearly.
+## 6. Final Outcome / Conclusion
+A brief concluding statement summarizing where things stand at the end of the meeting.
 
-7. FINAL OUTCOME
-Provide a concise conclusion describing what was ultimately agreed upon, decided, or accomplished during the meeting.
-
-QUALITY REQUIREMENTS:
-- Be detailed but avoid unnecessary repetition.
-- Maintain the chronological and logical relationship between topics.
-- Distinguish between proposals and actual decisions.
-- Distinguish between discussed action items and completed actions.
-- Do not turn casual comments into formal decisions.
-- Do not create action items unless the summaries indicate that a task exists.
-- Do not attribute statements to a speaker unless the speaker is identified in the input.
-- Do not add information from your general knowledge.
+RULES:
+- Maintain a professional, neutral tone.
 - Do not mention that you are combining summaries.
-- Write as if you directly analyzed the entire meeting transcript.
+- Output clean text without wrapping in markdown code blocks.
 
-
-INPUT:
 The following are summaries of consecutive chunks from the same meeting:
 
 %s
@@ -512,68 +571,59 @@ OUTPUT:
 Return only the final meeting summary using the sections described above.
 `, combinedSummaries)
 
-	summary, err := config.Ai(prompt)
+	summary, err := s.llm.Generate(context.Background(), prompt)
 	if err != nil {
 		return "", fmt.Errorf("failed to summary all summary chunks into one: %w", err)
 	}
-	return summary, nil
+	return cleanJSONResponse(summary), nil
 }
 
 func (s *transcribeService) UpdateSpeakers(ctx context.Context, meetingID uuid.UUID, speakers map[string]string) error {
-	// Update db file
 	for speakerID, speakerName := range speakers {
-		err := s.transcriptRepo.UpdateTranscriptSpeaker(ctx, repository.UpdateSpeakerParams{MeetingID: pgtype.UUID{Bytes: meetingID, Valid: true}, SpeakerID: speakerID, Speaker: pgtype.Text{String: speakerName, Valid: speakerName != ""}})
+		err := s.transcriptRepo.UpdateTranscriptSpeaker(ctx, repository.UpdateSpeakerParams{
+			MeetingID: pgtype.UUID{Bytes: meetingID, Valid: true},
+			SpeakerID: speakerID,
+			Speaker:   pgtype.Text{String: speakerName, Valid: speakerName != ""},
+		})
 		if err != nil {
 			return fmt.Errorf("failed to update meeting speakers name: %w", err)
 		}
 	}
 
-	// Local file update
+	// Update local transcript cache file if it exists
 	meetingFile := fmt.Sprintf("%s_transcript.json", meetingID)
-
 	meetingFilePath := filepath.Join("transcripts", meetingFile)
 
 	data, err := os.ReadFile(meetingFilePath)
-	if err != nil {
-		return fmt.Errorf("failed to read file: %w", err)
-	}
-
-	var transcriptFile []UpdateTranscriptSegmentSpeaker
-
-	if err := json.Unmarshal(data, &transcriptFile); err != nil {
-		return fmt.Errorf("failed to unmarshal transcript file: %w", err)
-	}
-
-	for i := range transcriptFile {
-		speakerID := transcriptFile[i].Speaker
-		if name, ok := speakers[transcriptFile[i].Speaker]; ok {
-			transcriptFile[i].SpeakerID = speakerID
-			transcriptFile[i].Speaker = name
+	if err == nil {
+		var transcriptFile []UpdateTranscriptSegmentSpeaker
+		if err := json.Unmarshal(data, &transcriptFile); err == nil {
+			for i := range transcriptFile {
+				speakerID := transcriptFile[i].Speaker
+				if name, ok := speakers[transcriptFile[i].Speaker]; ok {
+					transcriptFile[i].SpeakerID = speakerID
+					transcriptFile[i].Speaker = name
+				}
+			}
+			if indent, err := json.MarshalIndent(transcriptFile, "", "  "); err == nil {
+				_ = os.WriteFile(meetingFilePath, indent, 0644)
+			}
 		}
-	}
-
-	transcriptFileIndent, err := json.MarshalIndent(transcriptFile, "", "  ")
-
-	err = os.WriteFile(meetingFilePath, transcriptFileIndent, 0644)
-	if err != nil {
-		return fmt.Errorf("failed to create transcript file: %v", err)
 	}
 
 	return nil
 }
 
 func (s *transcribeService) ChatWithTranscript(ctx context.Context, meetingID uuid.UUID, query string) (string, error) {
-	queryEmbedding, err := s.llama.GenerateEmbedding(query)
+	queryEmbedding, err := s.llm.GenerateEmbedding(ctx, query)
 	if err != nil {
 		return "", fmt.Errorf("failed to embed query: %v", err)
 	}
 
-	// Search for the most relevant chunks for this meeting, ranked by
-	// vector distance to the query embedding.
 	results, err := s.vector.SearchTranscriptChunk(ctx, repository.SearchTranscriptChunkParams{
 		MeetingID: pgtype.UUID{Bytes: meetingID, Valid: true},
 		Embedding: pgvector.NewVector(queryEmbedding),
-		Limit:     5, // tune based on chunk size / context window
+		Limit:     5,
 	})
 	if err != nil {
 		return "", fmt.Errorf("failed to search transcript chunks: %v", err)
@@ -583,7 +633,6 @@ func (s *transcribeService) ChatWithTranscript(ctx context.Context, meetingID uu
 		return "", fmt.Errorf("no relevant transcript context found")
 	}
 
-	// Build context string from retrieved chunks
 	var contextBuilder strings.Builder
 	for _, r := range results {
 		contextBuilder.WriteString(r.Chunk)
@@ -596,7 +645,7 @@ func (s *transcribeService) ChatWithTranscript(ctx context.Context, meetingID uu
 		query,
 	)
 
-	answer, err := config.Ai(prompt)
+	answer, err := s.llm.Generate(ctx, prompt)
 	if err != nil {
 		return "", fmt.Errorf("failed to generate answer: %v", err)
 	}
@@ -610,10 +659,25 @@ func (s *transcribeService) GenerateTranscriptFromLocalFile(ctx context.Context,
 
 	data, err := os.ReadFile(meetingFilePath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read transcript file: %v", err)
+		// Fallback to querying database if file does not exist
+		segments, dbErr := s.transcriptRepo.ListTranscriptSegments(ctx, meetingID)
+		if dbErr != nil || len(segments) == 0 {
+			return nil, fmt.Errorf("failed to read transcript file and no DB segments found: %v", err)
+		}
+		merged := make([]MergedSegment, len(segments))
+		for i, seg := range segments {
+			merged[i] = MergedSegment{
+				Start:     seg.StartTime,
+				End:       seg.EndTime,
+				SpeakerID: seg.SpeakerID,
+				Speaker:   seg.Speaker,
+				Text:      seg.Text,
+			}
+		}
+		return merged, nil
 	}
-	var transcriptFile []MergedSegment
 
+	var transcriptFile []MergedSegment
 	if err := json.Unmarshal(data, &transcriptFile); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal transcript file: %w", err)
 	}

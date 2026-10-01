@@ -84,14 +84,15 @@ func (handler *RecordingHandler) Create(c *gin.Context) {
 	}
 
 	duration := time.Now()
-	whisper_json, err := handler.transcription.TranscribeWAV(audio.Path, audio.ID, "whisper/whisper.cpp/ggml-tiny.en.bin")
+	whisperModelPath := os.Getenv("WHISPER_MODEL_PATH")
+	whisper_json, err := handler.transcription.TranscribeWAV(audio.Path, audio.ID, whisperModelPath)
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
 		return
 	}
 
-	fmt.Printf("WHISPER TRANSCRIPTION: %s", whisper_json)
-	fmt.Printf("TRANSCRIPTION TIME: %f seconds", time.Since(duration).Seconds())
+	fmt.Printf("WHISPER TRANSCRIPTION: %s\n", whisper_json.Result)
+	fmt.Printf("TRANSCRIPTION TIME: %f seconds\n", time.Since(duration).Seconds())
 
 	transcript_elapsed := time.Since(duration).Seconds()
 	whisperInference, err := inference.CollectWhisperMetrics(whisper_json.Pid, time.Duration(transcript_elapsed*float64(time.Second)), float64(audio.Duration))
