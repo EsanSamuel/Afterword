@@ -22,6 +22,18 @@ func (s *MeetingService) CreateMeeting(ctx context.Context, m repository.Meeting
 	return s.repo.CreateMeeting(ctx, m)
 }
 
+func (s *MeetingService) CreateMeetingWithStatus(ctx context.Context, m repository.Meeting) (repository.Meeting, error) {
+	return s.repo.CreateMeetingWithStatus(ctx, m)
+}
+
+func (s *MeetingService) UpdateMeetingProcessingStatus(ctx context.Context, id uuid.UUID, status string, progress int, currentStep string, errorMessage string) (repository.Meeting, error) {
+	return s.repo.UpdateMeetingProcessingStatus(ctx, id, status, progress, currentStep, errorMessage)
+}
+
+func (s *MeetingService) GetMeetingProcessingStatus(ctx context.Context, id uuid.UUID) (repository.Meeting, error) {
+	return s.repo.GetMeetingProcessingStatus(ctx, id)
+}
+
 func (s *MeetingService) GetMeeting(ctx context.Context, id uuid.UUID) (repository.Meeting, error) {
 	return s.repo.GetMeeting(ctx, id)
 }

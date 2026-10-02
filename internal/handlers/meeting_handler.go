@@ -409,6 +409,88 @@ func (h *MeetingHandler) DeleteMeetingActionItems(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
+func (h *MeetingHandler) GetMeetingProgress(c *gin.Context) {
+	id, ok := parseUUID(c, "id")
+	if !ok {
+		return
+	}
+
+	// Support Server-Sent Events (SSE) if requested
+	if c.GetHeader("Accept") == "text/event-stream" {
+		c.Writer.Header().Set("Content-Type", "text/event-stream")
+		c.Writer.Header().Set("Cache-Control", "no-cache")
+		c.Writer.Header().Set("Connection", "keep-alive")
+		c.Writer.Header().Set("Transfer-Encoding", "chunked")
+
+		flusher, ok := c.Writer.(http.Flusher)
+		if !ok {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "streaming unsupported"})
+			return
+		}
+
+		notify := c.Request.Context().Done()
+		ticker := time.NewTicker(1 * time.Second)
+		defer ticker.Stop()
+
+		// Send initial progress immediately
+		meeting, err := h.svc.GetMeetingProcessingStatus(c.Request.Context(), id)
+		if err == nil {
+			c.SSEvent("progress", gin.H{
+				"meeting_id":          meeting.ID,
+				"processing_status":   meeting.ProcessingStatus,
+				"processing_progress": meeting.ProcessingProgress,
+				"current_step":        meeting.CurrentStep,
+				"error_message":       meeting.ErrorMessage,
+			})
+			flusher.Flush()
+			if meeting.ProcessingStatus == "COMPLETED" || meeting.ProcessingStatus == "FAILED" {
+				return
+			}
+		}
+
+		for {
+			select {
+			case <-notify:
+				return
+			case <-ticker.C:
+				meeting, err := h.svc.GetMeetingProcessingStatus(c.Request.Context(), id)
+				if err != nil {
+					c.SSEvent("error", gin.H{"error": err.Error()})
+					flusher.Flush()
+					return
+				}
+
+				c.SSEvent("progress", gin.H{
+					"meeting_id":          meeting.ID,
+					"processing_status":   meeting.ProcessingStatus,
+					"processing_progress": meeting.ProcessingProgress,
+					"current_step":        meeting.CurrentStep,
+					"error_message":       meeting.ErrorMessage,
+				})
+				flusher.Flush()
+
+				if meeting.ProcessingStatus == "COMPLETED" || meeting.ProcessingStatus == "FAILED" {
+					return
+				}
+			}
+		}
+	}
+
+	// Standard JSON response
+	meeting, err := h.svc.GetMeetingProcessingStatus(c.Request.Context(), id)
+	if err != nil {
+		respondNotFoundOrError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"meeting_id":          meeting.ID,
+		"processing_status":   meeting.ProcessingStatus,
+		"processing_progress": meeting.ProcessingProgress,
+		"current_step":        meeting.CurrentStep,
+		"error_message":       meeting.ErrorMessage,
+	})
+}
+
 // ---- helpers ----
 
 func parseUUID(c *gin.Context, param string) (uuid.UUID, bool) {

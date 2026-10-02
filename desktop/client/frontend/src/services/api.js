@@ -1,4 +1,4 @@
-const DEFAULT_API_URL = 'http://localhost:8080';
+const DEFAULT_API_URL = 'http://localhost:7575';
 
 export function getApiBaseUrl() {
     return localStorage.getItem('afterword.apiBaseUrl') || DEFAULT_API_URL;
@@ -56,6 +56,31 @@ export const api = {
     meetings: {
         list: () => request('/api/v1/meetings'),
         get: (id) => request(`/api/v1/meetings/${id}`),
+        progress: (id) => request(`/api/v1/meetings/${id}/progress`),
+        subscribeProgress: (id, onProgress, onComplete, onError) => {
+            const baseUrl = getApiBaseUrl().replace(/\/$/, '');
+            const eventSource = new EventSource(`${baseUrl}/api/v1/meetings/${id}/progress`, { withCredentials: true });
+            eventSource.addEventListener('progress', (e) => {
+                try {
+                    const data = JSON.parse(e.data);
+                    if (onProgress) onProgress(data);
+                    if (data.processing_status === 'COMPLETED') {
+                        eventSource.close();
+                        if (onComplete) onComplete(data);
+                    } else if (data.processing_status === 'FAILED') {
+                        eventSource.close();
+                        if (onError) onError(new Error(data.error_message || 'Processing failed'));
+                    }
+                } catch (err) {
+                    console.error('Error parsing SSE progress', err);
+                }
+            });
+            eventSource.addEventListener('error', (e) => {
+                eventSource.close();
+                if (onError) onError(e);
+            });
+            return () => eventSource.close();
+        },
         create: (meeting) => request('/api/v1/meetings', jsonRequest('POST', meeting)),
         update: (id, meeting) => request(`/api/v1/meetings/${id}`, jsonRequest('PUT', meeting)),
         remove: (id) => request(`/api/v1/meetings/${id}`, { method: 'DELETE' }),

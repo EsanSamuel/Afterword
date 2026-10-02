@@ -1,0 +1,226 @@
+package jobs
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"example.com/internal/config"
+	"example.com/internal/diarization"
+	"example.com/internal/inference"
+	"example.com/internal/repository"
+	"example.com/internal/services"
+	dbservices "example.com/internal/services/db"
+	logClient "github.com/EsanSamuel/sensory/LogClient"
+	"github.com/google/uuid"
+	"github.com/hibiken/asynq"
+)
+
+const (
+	TypeMeetingProcess = "meeting:process"
+)
+
+type MeetingProcessPayload struct {
+	MeetingID        uuid.UUID `json:"meeting_id"`
+	AudioPath        string    `json:"audio_path"`
+	WhisperModelPath string    `json:"whisper_model_path"`
+}
+
+type JobManager struct {
+	client        *asynq.Client
+	server        *asynq.Server
+	mux           *asynq.ServeMux
+	transcription services.TranscribeService
+	meetings      *dbservices.MeetingService
+	transcripts   *dbservices.TranscriptService
+	logger        *logClient.Client
+}
+
+func NewJobManager(
+	cfg *config.Config,
+	transcription services.TranscribeService,
+	meetings *dbservices.MeetingService,
+	transcripts *dbservices.TranscriptService,
+	logger *logClient.Client,
+) *JobManager {
+	redisAddr := fmt.Sprintf("%s:%s", cfg.Redis.Host, cfg.Redis.Port)
+	redisOpt := asynq.RedisClientOpt{
+		Addr:     redisAddr,
+		Password: cfg.Redis.Password,
+		DB:       cfg.Redis.DB,
+	}
+
+	client := asynq.NewClient(redisOpt)
+	server := asynq.NewServer(
+		redisOpt,
+		asynq.Config{
+			Concurrency: 2, // Limit concurrent heavy AI inference jobs
+			Queues: map[string]int{
+				"default": 1,
+			},
+			RetryDelayFunc: func(n int, e error, t *asynq.Task) time.Duration {
+				return 10 * time.Second
+			},
+		},
+	)
+
+	jm := &JobManager{
+		client:        client,
+		server:        server,
+		mux:           asynq.NewServeMux(),
+		transcription: transcription,
+		meetings:      meetings,
+		transcripts:   transcripts,
+		logger:        logger,
+	}
+
+	jm.mux.HandleFunc(TypeMeetingProcess, jm.handleMeetingProcess)
+	return jm
+}
+
+func (jm *JobManager) EnqueueMeetingProcess(ctx context.Context, payload MeetingProcessPayload) (*asynq.TaskInfo, error) {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("marshaling task payload: %w", err)
+	}
+
+	task := asynq.NewTask(TypeMeetingProcess, data, asynq.MaxRetry(2), asynq.Timeout(30*time.Minute))
+	return jm.client.EnqueueContext(ctx, task)
+}
+
+func (jm *JobManager) Start() error {
+	return jm.server.Start(jm.mux)
+}
+
+func (jm *JobManager) Shutdown() {
+	jm.server.Shutdown()
+	_ = jm.client.Close()
+}
+
+func (jm *JobManager) handleMeetingProcess(ctx context.Context, t *asynq.Task) error {
+	var payload MeetingProcessPayload
+	if err := json.Unmarshal(t.Payload(), &payload); err != nil {
+		return fmt.Errorf("unmarshaling meeting process payload: %w", err)
+	}
+
+	meetingID := payload.MeetingID
+	audioPath := payload.AudioPath
+	whisperModelPath := payload.WhisperModelPath
+
+	fail := func(step string, err error) error {
+		errMsg := fmt.Sprintf("%s: %v", step, err)
+		if jm.logger != nil {
+			jm.logger.ERROR(fmt.Sprintf("Job failed for meeting %s: %s", meetingID, errMsg))
+		}
+		_, _ = jm.meetings.UpdateMeetingProcessingStatus(ctx, meetingID, "FAILED", 0, step, errMsg)
+		return err
+	}
+
+	// 1. Initial Processing State
+	_, _ = jm.meetings.UpdateMeetingProcessingStatus(ctx, meetingID, "PROCESSING", 10, "Transcribing audio with Whisper", "")
+
+	// 2. Transcription
+	startTime := time.Now()
+	whisperJSON, err := jm.transcription.TranscribeWAV(audioPath, meetingID.String(), whisperModelPath)
+	if err != nil {
+		return fail("Transcription failed", err)
+	}
+
+	transcriptElapsed := time.Since(startTime).Seconds()
+	meetingRecord, err := jm.meetings.GetMeeting(ctx, meetingID)
+	if err == nil {
+		whisperInference, infErr := inference.CollectWhisperMetrics(whisperJSON.Pid, time.Duration(transcriptElapsed*float64(time.Second)), meetingRecord.DurationSeconds)
+		if infErr == nil && jm.logger != nil {
+			jm.logger.INFO(fmt.Sprintf(
+				"WHISPER INFERENCE METRICS | meeting_id=%s | duration=%.2fs | cpu=%.2f%% | ram=%d | inference_time=%.2fs | RTF=%.2f",
+				meetingID, whisperInference.AudioDuration, whisperInference.CPU, whisperInference.RAM, whisperInference.InferenceTime, whisperInference.RealTimeFactor,
+			))
+		}
+	}
+
+	transcriptionStruct, err := jm.transcription.ConvertTranscribedJsonToStruct([]byte(whisperJSON.Result))
+	if err != nil {
+		return fail("Converting transcription failed", err)
+	}
+
+	// 3. Diarization
+	_, _ = jm.meetings.UpdateMeetingProcessingStatus(ctx, meetingID, "DIARIZING", 40, "Running speaker diarization", "")
+	diarizationSegments, err := diarization.RunDiarization(audioPath)
+	if err != nil {
+		return fail("Diarization failed", err)
+	}
+
+	// 4. Merging Segments
+	_, _ = jm.meetings.UpdateMeetingProcessingStatus(ctx, meetingID, "MERGING", 60, "Aligning transcript and speaker segments", "")
+	mergedSegments, err := jm.transcription.MergeTranscriptionWithDiarization(transcriptionStruct, diarizationSegments, meetingID.String())
+	if err != nil {
+		return fail("Merging diarization with transcription failed", err)
+	}
+
+	for _, segment := range mergedSegments {
+		if _, err := jm.transcripts.CreateTranscriptSegment(ctx, repository.TranscriptSegment{
+			MeetingID: meetingID,
+			StartTime: segment.Start,
+			EndTime:   segment.End,
+			SpeakerID: segment.Speaker,
+			Speaker:   segment.Speaker,
+			Text:      segment.Text,
+		}); err != nil {
+			return fail("Saving transcript segment failed", err)
+		}
+	}
+
+	// 5. Summarization & Action Items
+	_, _ = jm.meetings.UpdateMeetingProcessingStatus(ctx, meetingID, "SUMMARIZING", 80, "Generating summary, decisions, and action items", "")
+	chunks := jm.transcription.ChunkTranscript(mergedSegments, 15.0, meetingID)
+	summarizationResult, err := jm.transcription.SummarizeTranscripts(chunks, meetingID.String(), meetingID)
+	if err != nil {
+		return fail("Summarizing transcript failed", err)
+	}
+
+	var summaries []string
+	for _, analysis := range summarizationResult {
+		if analysis.Summary != "" {
+			summaries = append(summaries, analysis.Summary)
+		}
+
+		for _, decision := range analysis.Decisions {
+			if _, err := jm.meetings.CreateMeetingDecision(ctx, repository.MeetingDecision{
+				MeetingID:        meetingID,
+				Decision:         decision.Text,
+				TimestampSeconds: decision.Timestamp,
+			}); err != nil {
+				return fail("Saving meeting decision failed", err)
+			}
+		}
+
+		for _, actionItem := range analysis.ActionItems {
+			assignee := ""
+			if actionItem.Assignee != nil {
+				assignee = *actionItem.Assignee
+			}
+			if _, err := jm.meetings.CreateMeetingActionItem(ctx, repository.MeetingActionItem{
+				MeetingID:        meetingID,
+				Task:             actionItem.Task,
+				Assignee:         assignee,
+				TimestampSeconds: actionItem.Timestamp,
+			}); err != nil {
+				return fail("Saving meeting action item failed", err)
+			}
+		}
+	}
+
+	finalSummary, err := jm.transcription.SummaryAllSummaryChunks(summaries)
+	if err == nil && finalSummary != "" {
+		_ = jm.meetings.AddSummary(ctx, meetingID, finalSummary)
+	}
+
+	// 6. Complete
+	_, _ = jm.meetings.UpdateMeetingProcessingStatus(ctx, meetingID, "COMPLETED", 100, "Finished", "")
+	if jm.logger != nil {
+		jm.logger.INFO(fmt.Sprintf("Successfully processed meeting %s", meetingID))
+	}
+
+	return nil
+}
