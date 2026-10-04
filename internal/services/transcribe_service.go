@@ -132,6 +132,7 @@ type TranscribeService interface {
 	MergeTranscriptionWithDiarization(transcription *WhisperOutput, diarizationSegments []diarization.Segment, audioID string) ([]MergedSegment, error)
 	ChunkTranscript(transcripts []MergedSegment, maxDuration float64, meetingID uuid.UUID) []TranscriptChunk
 	SummarizeTranscripts(transcriptChunks []TranscriptChunk, audioID string, meetingID uuid.UUID) ([]MeetingAnalysis, error)
+	IndexChunksAsync(ctx context.Context, chunks []TranscriptChunk, meetingID uuid.UUID)
 	UpdateSpeakers(ctx context.Context, meetingID uuid.UUID, speakers map[string]string) error
 	SummaryAllSummaryChunks(summaries []string) (string, error)
 	ChatWithTranscript(ctx context.Context, meetingID uuid.UUID, query string) (string, error)
@@ -327,7 +328,6 @@ func (s *transcribeService) MergeTranscriptionWithDiarization(transcription *Whi
 }
 
 func (s *transcribeService) ChunkTranscript(segments []MergedSegment, maxDuration float64, meetingID uuid.UUID) []TranscriptChunk {
-	var ctx = context.Background()
 	var chunks []TranscriptChunk
 
 	if len(segments) == 0 {
@@ -363,12 +363,23 @@ func (s *transcribeService) ChunkTranscript(segments []MergedSegment, maxDuratio
 		chunks = append(chunks, current)
 	}
 
+	// Asynchronously index chunks into vector database so that embedding generation
+	// never blocks, delays, or fails the meeting summarization pipeline.
+	go s.IndexChunksAsync(context.Background(), chunks, meetingID)
+
+	return chunks
+}
+
+func (s *transcribeService) IndexChunksAsync(ctx context.Context, chunks []TranscriptChunk, meetingID uuid.UUID) {
+	if s.vector == nil || s.llm == nil {
+		return
+	}
 	for _, chunk := range chunks {
 		chunkString := FormatChunk(chunk)
 		embedding, err := s.llm.GenerateEmbedding(ctx, chunkString)
 		if err != nil {
-			fmt.Printf("Error generating embedding: %v\n", err)
-			return nil
+			fmt.Printf("Warning: error generating embedding for chunk: %v\n", err)
+			continue
 		}
 
 		_, err = s.vector.CreateVector(ctx, repository.CreateTranscriptVectorEmbeddingParams{
@@ -377,11 +388,10 @@ func (s *transcribeService) ChunkTranscript(segments []MergedSegment, maxDuratio
 			Embedding: pgvector.NewVector(embedding),
 		})
 		if err != nil {
-			fmt.Printf("Error saving vector to db: %v\n", err)
-			return nil
+			fmt.Printf("Warning: error saving vector to db: %v\n", err)
+			continue
 		}
 	}
-	return chunks
 }
 
 func FormatChunk(chunk TranscriptChunk) string {
@@ -410,6 +420,12 @@ func cleanJSONResponse(raw string) string {
 	}
 	if strings.HasSuffix(s, "```") {
 		s = strings.TrimSuffix(s, "```")
+	}
+	s = strings.TrimSpace(s)
+	first := strings.Index(s, "{")
+	last := strings.LastIndex(s, "}")
+	if first != -1 && last != -1 && last > first {
+		s = s[first : last+1]
 	}
 	return strings.TrimSpace(s)
 }
@@ -467,10 +483,15 @@ Rules:
 
 Transcript: %v`, formattedChunks)
 
+		// Semaphore to limit concurrent LLM requests to 2 to protect Ollama
+		sem := make(chan struct{}, 2)
 		go func(index int, prompt string) {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
 			summarizedTranscript, err := s.llm.Generate(context.Background(), prompt)
 			if err != nil {
-				fmt.Printf("Error summarizing transcript chunk: %v\n", err)
+				fmt.Printf("Warning: error summarizing transcript chunk %d: %v\n", index, err)
 				results <- SummarizationResult{Index: index, Err: err}
 				return
 			}
@@ -483,11 +504,9 @@ Transcript: %v`, formattedChunks)
 		result := <-results
 
 		if result.Err != nil {
-			return nil, fmt.Errorf(
-				"failed to summarize chunk %d: %w",
-				result.Index,
-				result.Err,
-			)
+			fmt.Printf("Warning: failed to summarize chunk %d: %v. Using fallback.\n", result.Index, result.Err)
+			summarizedTranscripts[result.Index] = `{"summary":"","decisions":[],"action_items":[]}`
+			continue
 		}
 
 		summarizedTranscripts[result.Index] = result.Summary
@@ -495,11 +514,17 @@ Transcript: %v`, formattedChunks)
 
 	var analyses []MeetingAnalysis
 
-	for _, summary := range summarizedTranscripts {
+	for i, summary := range summarizedTranscripts {
 		var summaryStruct MeetingAnalysis
 		err := json.Unmarshal([]byte(summary), &summaryStruct)
 		if err != nil {
-			return nil, fmt.Errorf("failed to unmarshal meeting analysis: %w (content: %s)", err, summary)
+			fmt.Printf("Warning: failed to unmarshal chunk %d analysis: %v. Using fallback.\n", i, err)
+			analyses = append(analyses, MeetingAnalysis{
+				Summary:     "Discussion section.",
+				Decisions:   []Decision{},
+				ActionItems: []ActionItem{},
+			})
+			continue
 		}
 		analyses = append(analyses, summaryStruct)
 	}

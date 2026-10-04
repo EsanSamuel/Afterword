@@ -147,7 +147,7 @@ func (handler *RecordingHandler) GenerateAIResults(c *gin.Context) {
 
 	merged_segments, err := handler.transcription.GenerateTranscriptFromLocalFile(c.Request.Context(), meetingID)
 
-	chunks := handler.transcription.ChunkTranscript(merged_segments, 15.0, meetingID)
+	chunks := handler.transcription.ChunkTranscript(merged_segments, 180.0, meetingID)
 	for i, chunk := range chunks {
 		println("Chunk", i+1)
 		println("Start:", chunk.Start)
@@ -229,4 +229,9 @@ func (handler *RecordingHandler) GenerateAIResults(c *gin.Context) {
 		return
 	}
 
+	c.JSON(http.StatusOK, gin.H{
+		"meeting_id": meetingID,
+		"summary":    summary,
+		"message":    "AI results generated successfully",
+	})
 }

@@ -113,9 +113,23 @@ func (jm *JobManager) handleMeetingProcess(ctx context.Context, t *asynq.Task) e
 		if jm.logger != nil {
 			jm.logger.ERROR(fmt.Sprintf("Job failed for meeting %s: %s", meetingID, errMsg))
 		}
-		_, _ = jm.meetings.UpdateMeetingProcessingStatus(ctx, meetingID, "FAILED", 0, step, errMsg)
+		failCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, _ = jm.meetings.UpdateMeetingProcessingStatus(failCtx, meetingID, "FAILED", 0, step, errMsg)
 		return err
 	}
+
+	defer func() {
+		if r := recover(); r != nil {
+			failCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_, _ = jm.meetings.UpdateMeetingProcessingStatus(failCtx, meetingID, "FAILED", 0, "Panic in job worker", fmt.Sprintf("%v", r))
+		} else if ctx.Err() != nil {
+			failCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_, _ = jm.meetings.UpdateMeetingProcessingStatus(failCtx, meetingID, "FAILED", 0, "Job timed out or cancelled", ctx.Err().Error())
+		}
+	}()
 
 	// 1. Initial Processing State
 	_, _ = jm.meetings.UpdateMeetingProcessingStatus(ctx, meetingID, "PROCESSING", 10, "Transcribing audio with Whisper", "")
@@ -173,7 +187,7 @@ func (jm *JobManager) handleMeetingProcess(ctx context.Context, t *asynq.Task) e
 
 	// 5. Summarization & Action Items
 	_, _ = jm.meetings.UpdateMeetingProcessingStatus(ctx, meetingID, "SUMMARIZING", 80, "Generating summary, decisions, and action items", "")
-	chunks := jm.transcription.ChunkTranscript(mergedSegments, 15.0, meetingID)
+	chunks := jm.transcription.ChunkTranscript(mergedSegments, 180.0, meetingID)
 	summarizationResult, err := jm.transcription.SummarizeTranscripts(chunks, meetingID.String(), meetingID)
 	if err != nil {
 		return fail("Summarizing transcript failed", err)

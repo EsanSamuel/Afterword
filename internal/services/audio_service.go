@@ -81,7 +81,7 @@ func (s *audioService) ExtractAudio(ctx context.Context, input string) (*AudioRe
 
 	return &AudioResult{
 		ID:         id,
-		Data:       data,
+		Data:       nil, // avoid keeping whole audio in heap RAM
 		SampleRate: 16000,
 		Channels:   1,
 		Duration:   duration,
