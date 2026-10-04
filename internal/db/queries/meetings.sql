@@ -191,3 +191,53 @@ WHERE
 DELETE FROM meeting_action_items
 WHERE
     meeting_id = $1;
+
+-- name: CreateMeetingWithStatus :one
+INSERT INTO
+    meetings (
+        id,
+        title,
+        organization_id,
+        started_at,
+        ended_at,
+        duration_seconds,
+        audio_path,
+        video_path,
+        processing_status,
+        processing_progress,
+        current_step,
+        error_message
+    )
+VALUES
+    ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+RETURNING
+    *;
+
+-- name: UpdateMeetingProcessingStatus :one
+UPDATE meetings
+SET
+    processing_status = $2,
+    processing_progress = $3,
+    current_step = $4,
+    error_message = $5,
+    updated_at = NOW()
+WHERE
+    id = $1
+RETURNING
+    *;
+
+-- name: GetMeetingProcessingStatus :one
+SELECT
+    id,
+    title,
+    processing_status,
+    processing_progress,
+    current_step,
+    error_message,
+    updated_at
+FROM
+    meetings
+WHERE
+    id = $1
+LIMIT
+    1;

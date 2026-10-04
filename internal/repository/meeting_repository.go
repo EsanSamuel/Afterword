@@ -11,17 +11,21 @@ import (
 )
 
 type Meeting struct {
-	ID              uuid.UUID `json:"id"`
-	Title           string    `json:"title"`
-	Summary         string    `json:"summary"`
-	OrganizationId  uuid.UUID `json:"organization_id"`
-	StartedAt       time.Time `json:"started_at"`
-	EndedAt         time.Time `json:"ended_at"`
-	DurationSeconds float64   `json:"duration_seconds"`
-	AudioPath       string    `json:"audio_path"`
-	VideoPath       string    `json:"video_path"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	ID                 uuid.UUID `json:"id"`
+	Title              string    `json:"title"`
+	Summary            string    `json:"summary"`
+	OrganizationId     uuid.UUID `json:"organization_id"`
+	StartedAt          time.Time `json:"started_at"`
+	EndedAt            time.Time `json:"ended_at"`
+	DurationSeconds    float64   `json:"duration_seconds"`
+	AudioPath          string    `json:"audio_path"`
+	VideoPath          string    `json:"video_path"`
+	ProcessingStatus   string    `json:"processing_status"`
+	ProcessingProgress int       `json:"processing_progress"`
+	CurrentStep        string    `json:"current_step"`
+	ErrorMessage       string    `json:"error_message"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
 }
 
 type MeetingDecision struct {
@@ -45,9 +49,12 @@ type MeetingActionItem struct {
 type MeetingRepository interface {
 	// Meetings
 	CreateMeeting(ctx context.Context, m Meeting) (Meeting, error)
+	CreateMeetingWithStatus(ctx context.Context, m Meeting) (Meeting, error)
 	GetMeeting(ctx context.Context, id uuid.UUID) (Meeting, error)
 	ListMeetings(ctx context.Context, OrganizationID uuid.UUID) ([]Meeting, error)
 	UpdateMeeting(ctx context.Context, m Meeting) (Meeting, error)
+	UpdateMeetingProcessingStatus(ctx context.Context, id uuid.UUID, status string, progress int, currentStep string, errorMessage string) (Meeting, error)
+	GetMeetingProcessingStatus(ctx context.Context, id uuid.UUID) (Meeting, error)
 	DeleteMeeting(ctx context.Context, id uuid.UUID) error
 	AddSummary(ctx context.Context, id uuid.UUID, summary string) error
 
@@ -98,6 +105,63 @@ func (r *meetingRepository) CreateMeeting(ctx context.Context, m Meeting) (Meeti
 		return Meeting{}, err
 	}
 	return meetingFromRow(row), nil
+}
+
+func (r *meetingRepository) CreateMeetingWithStatus(ctx context.Context, m Meeting) (Meeting, error) {
+	if m.ID == uuid.Nil {
+		m.ID = uuid.New()
+	}
+	if m.ProcessingStatus == "" {
+		m.ProcessingStatus = "QUEUED"
+	}
+	row, err := r.q.CreateMeetingWithStatus(ctx, sqlc.CreateMeetingWithStatusParams{
+		ID:                 pgtype.UUID{Bytes: m.ID, Valid: true},
+		Title:              m.Title,
+		OrganizationID:     pgtype.UUID{Bytes: m.OrganizationId, Valid: true},
+		StartedAt:          pgtype.Timestamptz{Time: m.StartedAt, Valid: true},
+		EndedAt:            pgtype.Timestamptz{Time: m.EndedAt, Valid: true},
+		DurationSeconds:    pgtype.Float8{Float64: m.DurationSeconds, Valid: true},
+		AudioPath:          pgtype.Text{String: m.AudioPath, Valid: m.AudioPath != ""},
+		VideoPath:          pgtype.Text{String: m.VideoPath, Valid: m.VideoPath != ""},
+		ProcessingStatus:   m.ProcessingStatus,
+		ProcessingProgress: int32(m.ProcessingProgress),
+		CurrentStep:        pgtype.Text{String: m.CurrentStep, Valid: m.CurrentStep != ""},
+		ErrorMessage:       pgtype.Text{String: m.ErrorMessage, Valid: m.ErrorMessage != ""},
+	})
+	if err != nil {
+		return Meeting{}, err
+	}
+	return meetingFromRow(row), nil
+}
+
+func (r *meetingRepository) UpdateMeetingProcessingStatus(ctx context.Context, id uuid.UUID, status string, progress int, currentStep string, errorMessage string) (Meeting, error) {
+	row, err := r.q.UpdateMeetingProcessingStatus(ctx, sqlc.UpdateMeetingProcessingStatusParams{
+		ID:                 pgtype.UUID{Bytes: id, Valid: true},
+		ProcessingStatus:   status,
+		ProcessingProgress: int32(progress),
+		CurrentStep:        pgtype.Text{String: currentStep, Valid: currentStep != ""},
+		ErrorMessage:       pgtype.Text{String: errorMessage, Valid: errorMessage != ""},
+	})
+	if err != nil {
+		return Meeting{}, err
+	}
+	return meetingFromRow(row), nil
+}
+
+func (r *meetingRepository) GetMeetingProcessingStatus(ctx context.Context, id uuid.UUID) (Meeting, error) {
+	row, err := r.q.GetMeetingProcessingStatus(ctx, pgtype.UUID{Bytes: id, Valid: true})
+	if err != nil {
+		return Meeting{}, err
+	}
+	return Meeting{
+		ID:                 uuid.UUID(row.ID.Bytes),
+		Title:              row.Title,
+		ProcessingStatus:   row.ProcessingStatus,
+		ProcessingProgress: int(row.ProcessingProgress),
+		CurrentStep:        row.CurrentStep.String,
+		ErrorMessage:       row.ErrorMessage.String,
+		UpdatedAt:          row.UpdatedAt.Time,
+	}, nil
 }
 
 func (r *meetingRepository) GetMeeting(ctx context.Context, id uuid.UUID) (Meeting, error) {
@@ -282,16 +346,21 @@ func (r *meetingRepository) DeleteMeetingActionItems(ctx context.Context, meetin
 
 func meetingFromRow(row sqlc.Meeting) Meeting {
 	return Meeting{
-		ID:              uuid.UUID(row.ID.Bytes),
-		Title:           row.Title,
-		Summary:         row.Summary.String,
-		StartedAt:       row.StartedAt.Time,
-		EndedAt:         row.EndedAt.Time,
-		DurationSeconds: row.DurationSeconds.Float64,
-		AudioPath:       row.AudioPath.String,
-		VideoPath:       row.VideoPath.String,
-		CreatedAt:       row.CreatedAt.Time,
-		UpdatedAt:       row.UpdatedAt.Time,
+		ID:                 uuid.UUID(row.ID.Bytes),
+		Title:              row.Title,
+		Summary:            row.Summary.String,
+		OrganizationId:     uuid.UUID(row.OrganizationID.Bytes),
+		StartedAt:          row.StartedAt.Time,
+		EndedAt:            row.EndedAt.Time,
+		DurationSeconds:    row.DurationSeconds.Float64,
+		AudioPath:          row.AudioPath.String,
+		VideoPath:          row.VideoPath.String,
+		ProcessingStatus:   row.ProcessingStatus,
+		ProcessingProgress: int(row.ProcessingProgress),
+		CurrentStep:        row.CurrentStep.String,
+		ErrorMessage:       row.ErrorMessage.String,
+		CreatedAt:          row.CreatedAt.Time,
+		UpdatedAt:          row.UpdatedAt.Time,
 	}
 }
 

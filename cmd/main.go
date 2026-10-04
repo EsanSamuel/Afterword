@@ -10,6 +10,7 @@ import (
 	"example.com/internal/db"
 	"example.com/internal/db/sqlc"
 	"example.com/internal/handlers"
+	"example.com/internal/jobs"
 	"example.com/internal/llm"
 	"example.com/internal/repository"
 	"example.com/internal/router"
@@ -68,9 +69,18 @@ func main() {
 	transcriptService := dbservices.NewTranscriptService(transcriptRepository)
 	authService := dbservices.NewAuthService(dbPool, authRepository)
 
+	// background asynchronous processing via Asynq & Redis
+	jobManager := jobs.NewJobManager(cfg, transcribeService, meetingService, transcriptService, LOGGER)
+	if err := jobManager.Start(); err != nil {
+		fmt.Printf("warning: could not start background job worker: %v\n", err)
+	} else {
+		defer jobManager.Shutdown()
+		fmt.Println("Started background job worker (Asynq/Redis)")
+	}
+
 	// handlers
 	authHandler := handlers.NewAuthHandler(authService)
-	recordingHandler := handlers.NewRecordingHandler(fileService, audioService, transcribeService, meetingService, transcriptService, LOGGER)
+	recordingHandler := handlers.NewRecordingHandler(fileService, audioService, transcribeService, meetingService, transcriptService, jobManager, LOGGER)
 	meetingHandler := handlers.NewMeetingHandler(meetingService)
 	transcriptHandler := handlers.NewTranscriptHandler(transcriptService, transcribeService)
 

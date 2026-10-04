@@ -359,20 +359,77 @@ function AppShell() {
     async function processRecording(file) {
         if (!file) return;
         setUploading(true);
-        setNotice('Processing recording... transcription and speaker labels may take a few minutes.');
+        setNotice('Uploading recording to server...');
         try {
             const result = await api.recordings.upload(file);
             setApiOnline(true);
-            const [meetingDetails, transcript, decisions, actionItems] = await Promise.all([
-                api.meetings.get(result.meeting_id),
-                api.transcript.list(result.meeting_id),
-                api.meetings.decisions.list(result.meeting_id),
-                api.meetings.actionItems.list(result.meeting_id),
-            ]);
-            setNotice('Recording processed successfully.');
-            const meeting = normalizeMeeting({ ...meetingDetails, transcript, decisions, action_items: actionItems, title: meetingDetails.title || result.filename || file.name });
-            setMeetings((current) => [meeting, ...current]);
-            openMeeting(meeting.id);
+            const meetingId = result.meeting_id;
+            setNotice('Recording uploaded. Queued for processing...');
+
+            const finishMeeting = async () => {
+                const [meetingDetails, transcript, decisions, actionItems] = await Promise.all([
+                    api.meetings.get(meetingId),
+                    api.transcript.list(meetingId),
+                    api.meetings.decisions.list(meetingId),
+                    api.meetings.actionItems.list(meetingId),
+                ]);
+                setNotice('Meeting processing completed!');
+                const meeting = normalizeMeeting({
+                    ...meetingDetails,
+                    transcript,
+                    decisions,
+                    action_items: actionItems,
+                    title: meetingDetails.title || result.filename || file.name,
+                });
+                setMeetings((current) => [meeting, ...current.filter((m) => m.id !== meeting.id)]);
+                openMeeting(meeting.id);
+                setUploading(false);
+            };
+
+            const pollMeeting = () => {
+                const interval = setInterval(async () => {
+                    try {
+                        const status = await api.meetings.progress(meetingId);
+                        const step = status.current_step || 'Processing';
+                        const pct = status.processing_progress ? ` (${status.processing_progress}%)` : '';
+                        setNotice(`${step}${pct}...`);
+                        if (status.processing_status === 'COMPLETED') {
+                            clearInterval(interval);
+                            await finishMeeting();
+                        } else if (status.processing_status === 'FAILED') {
+                            clearInterval(interval);
+                            setNotice(`Processing failed: ${status.error_message || 'Unknown error'}`);
+                            setUploading(false);
+                        }
+                    } catch (e) {
+                        console.error('Polling error', e);
+                    }
+                }, 2000);
+            };
+
+            if (window.EventSource) {
+                let unsubscribed = false;
+                const closeSource = api.meetings.subscribeProgress(
+                    meetingId,
+                    (progressData) => {
+                        const step = progressData.current_step || 'Processing';
+                        const pct = progressData.processing_progress ? ` (${progressData.processing_progress}%)` : '';
+                        setNotice(`${step}${pct}...`);
+                    },
+                    () => {
+                        unsubscribed = true;
+                        finishMeeting();
+                    },
+                    (err) => {
+                        if (!unsubscribed) {
+                            unsubscribed = true;
+                            pollMeeting();
+                        }
+                    }
+                );
+            } else {
+                pollMeeting();
+            }
         } catch (error) {
             setApiOnline(false);
             const downloadUrl = URL.createObjectURL(file);
@@ -382,8 +439,8 @@ function AppShell() {
             link.click();
             URL.revokeObjectURL(downloadUrl);
             setNotice(error instanceof Error ? `Backend upload failed, so the recording was saved locally only: ${error.message}` : 'Backend upload failed, so the recording was saved locally only.');
+            setUploading(false);
         }
-        setUploading(false);
     }
 
     async function uploadRecording(event) {

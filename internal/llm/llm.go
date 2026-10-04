@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -60,11 +61,23 @@ type ollamaService struct {
 }
 
 func NewOllamaService(baseURL, model, embedModel string) LLMService {
+	dialer := &net.Dialer{
+		Timeout: 5 * time.Second,
+	}
+	transport := &http.Transport{
+		DialContext:           dialer.DialContext,
+		ResponseHeaderTimeout: 60 * time.Second,
+		IdleConnTimeout:       90 * time.Second,
+		MaxIdleConns:          10,
+	}
 	return &ollamaService{
 		baseURL:    strings.TrimRight(baseURL, "/"),
 		model:      model,
 		embedModel: embedModel,
-		client:     &http.Client{Timeout: 180 * time.Second},
+		client: &http.Client{
+			Timeout:   75 * time.Second,
+			Transport: transport,
+		},
 	}
 }
 
@@ -153,21 +166,30 @@ func (s *ollamaService) GenerateEmbedding(ctx context.Context, text string) ([]f
 	data, _ := json.Marshal(embedReq)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.baseURL+"/api/embed", bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create embed request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := s.client.Do(req)
 	if err == nil {
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := s.client.Do(req)
-		if err == nil {
-			defer resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				var res ollamaEmbedResponse
-				if err := json.NewDecoder(resp.Body).Decode(&res); err == nil && len(res.Embeddings) > 0 {
-					return res.Embeddings[0], nil
-				}
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			var res ollamaEmbedResponse
+			if err := json.NewDecoder(resp.Body).Decode(&res); err == nil && len(res.Embeddings) > 0 {
+				return res.Embeddings[0], nil
 			}
 		}
+		if resp.StatusCode != http.StatusNotFound {
+			body, _ := io.ReadAll(resp.Body)
+			return nil, fmt.Errorf("ollama embed error (%d): %s", resp.StatusCode, string(body))
+		}
+	} else {
+		// Network / dial error - do not retry legacy endpoint if host is unreachable
+		return nil, fmt.Errorf("ollama embed request failed: %w", err)
 	}
 
-	// Fallback to /api/embeddings
+	// Fallback to /api/embeddings only for older Ollama versions that returned 404 on /api/embed
 	legacyReq := ollamaLegacyEmbeddingRequest{
 		Model:  s.embedModel,
 		Prompt: text,
@@ -179,7 +201,7 @@ func (s *ollamaService) GenerateEmbedding(ctx context.Context, text string) ([]f
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := s.client.Do(req)
+	resp, err = s.client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("ollama embedding request failed: %w", err)
 	}

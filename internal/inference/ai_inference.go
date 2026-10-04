@@ -1,7 +1,6 @@
 package inference
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/shirou/gopsutil/v4/process"
@@ -20,33 +19,29 @@ func CollectWhisperMetrics(
 	elapsed time.Duration,
 	audioDuration float64,
 ) (WhisperInferenceResult, error) {
-
-	p, err := process.NewProcess(int32(pid))
-	if err != nil {
-		return WhisperInferenceResult{}, err
-	}
-
-	cpu, err := p.CPUPercent()
-	if err != nil {
-		return WhisperInferenceResult{}, err
-	}
-
-	memory, err := p.MemoryInfo()
-	if err != nil {
-		return WhisperInferenceResult{}, err
-	}
-
 	transcriptionTime := elapsed.Seconds()
-
-	if audioDuration <= 0 {
-		return WhisperInferenceResult{}, fmt.Errorf("audio duration must be greater than zero")
+	rtf := 0.0
+	if audioDuration > 0 {
+		rtf = transcriptionTime / audioDuration
 	}
 
-	rtf := transcriptionTime / audioDuration
+	var cpu float64
+	var ram uint64
+
+	if pid > 0 {
+		if p, err := process.NewProcess(int32(pid)); err == nil {
+			if c, err := p.CPUPercent(); err == nil {
+				cpu = c
+			}
+			if m, err := p.MemoryInfo(); err == nil && m != nil {
+				ram = m.RSS
+			}
+		}
+	}
 
 	return WhisperInferenceResult{
 		CPU:            cpu,
-		RAM:            memory.RSS,
+		RAM:            ram,
 		InferenceTime:  transcriptionTime,
 		RealTimeFactor: rtf,
 		AudioDuration:  audioDuration,
