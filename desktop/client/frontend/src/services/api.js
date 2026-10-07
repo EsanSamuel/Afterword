@@ -1,4 +1,4 @@
-const DEFAULT_API_URL = 'http://localhost:7575';
+const DEFAULT_API_URL = 'http://localhost:8080';
 
 export function getApiBaseUrl() {
     return localStorage.getItem('afterword.apiBaseUrl') || DEFAULT_API_URL;
@@ -45,6 +45,8 @@ export const api = {
         listMembers: () => request('/api/v1/auth/organization/members'),
     },
     recordings: {
+        joinMeet: (meetUrl, options = {}) =>
+            request('/api/v1/recordings/meet', jsonRequest('POST', { meet_url: meetUrl, ...options })),
         upload: (file) => {
             const form = new FormData();
             form.append('recording', file);

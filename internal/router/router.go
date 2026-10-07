@@ -56,6 +56,7 @@ func New(
 
 	// recording routes
 	protected.POST("/recordings", recordingHandler.Create)
+	protected.POST("/recordings/meet", recordingHandler.MeetingBotRecording)
 	protected.POST("/recordings/:id/generate-ai-results", recordingHandler.GenerateAIResults)
 
 	// meeting routes

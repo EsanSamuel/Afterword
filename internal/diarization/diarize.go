@@ -14,6 +14,17 @@ type Segment struct {
 	Speaker string  `json:"speaker"`
 }
 
+func findPythonScriptPath() (string, error) {
+	candidates := []string{"python", "python3", "py"}
+	for _, cmd := range candidates {
+		path, err := exec.LookPath(cmd)
+		if err == nil {
+			return path, nil
+		}
+	}
+	return "", fmt.Errorf("python script not found")
+}
+
 func RunDiarization(audioPath string) ([]Segment, error) {
 	hfToken := os.Getenv("HF_TOKEN")
 	if hfToken == "" {
@@ -22,13 +33,11 @@ func RunDiarization(audioPath string) ([]Segment, error) {
 		}, nil
 	}
 
-	pythonCmd := "python3"
-	if _, err := exec.LookPath("python3"); err != nil {
-		if _, err := exec.LookPath("py"); err == nil {
-			pythonCmd = "py"
-		} else if _, err := exec.LookPath("python"); err == nil {
-			pythonCmd = "python"
-		}
+	pythonCmd, err := findPythonScriptPath()
+	if err != nil {
+		return []Segment{
+			{Start: 0, End: 999999, Speaker: "SPEAKER_00"},
+		}, nil
 	}
 
 	cmd := exec.Command(pythonCmd, "python/diarize.py", audioPath, hfToken)

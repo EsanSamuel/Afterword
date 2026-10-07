@@ -260,6 +260,19 @@ nav {
     margin-bottom: 0;
 }
 
+.invite-link-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+    align-items: center;
+    margin-bottom: 20px;
+}
+
+.invite-link-row .settings-input {
+    min-width: 0;
+    margin-bottom: 0;
+}
+
 .member-list {
     display: grid;
     gap: 0;
@@ -311,6 +324,10 @@ nav {
     }
 
     .invite-form {
+        grid-template-columns: 1fr;
+    }
+
+    .invite-link-row {
         grid-template-columns: 1fr;
     }
 }
@@ -468,6 +485,174 @@ nav {
 
 .record-button:hover {
     border-color: var(--green);
+}
+
+.bot-modal-backdrop {
+    position: fixed;
+    z-index: 1000;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    padding: 20px;
+    background: rgb(15 23 42 / 48%);
+    backdrop-filter: blur(4px);
+}
+
+.bot-modal {
+    position: relative;
+    width: min(100%, 520px);
+    padding: 32px;
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    background: var(--card);
+    box-shadow: 0 24px 80px rgb(15 23 42 / 24%);
+}
+
+.bot-modal h2 {
+    margin: 8px 0;
+    color: var(--gray-900);
+    font: 400 30px/1.15 Georgia, serif;
+    letter-spacing: -.7px;
+}
+
+.bot-modal-description {
+    margin: 0 24px 22px 0;
+    color: var(--gray-600);
+    font-size: 13px;
+    line-height: 1.6;
+}
+
+.bot-modal-close {
+    position: absolute;
+    top: 16px;
+    right: 16px;
+    width: 32px;
+    height: 32px;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: transparent;
+    color: var(--gray-500);
+    font-size: 20px;
+    line-height: 1;
+}
+
+.bot-modal-close:disabled {
+    cursor: wait;
+    opacity: .5;
+}
+
+.bot-provider-list {
+    display: grid;
+    gap: 10px;
+}
+
+.bot-provider {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    padding: 13px;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: var(--white);
+    text-align: left;
+    cursor: pointer;
+}
+
+.bot-provider.selected {
+    border-color: var(--teal-mid);
+    box-shadow: 0 0 0 2px rgb(13 148 136 / 10%);
+}
+
+.bot-provider:disabled {
+    cursor: not-allowed;
+}
+
+.bot-provider.unavailable {
+    opacity: .62;
+}
+
+.bot-provider-icon {
+    display: grid;
+    flex: 0 0 36px;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    border-radius: 9px;
+    font-size: 15px;
+    font-weight: 800;
+}
+
+.meet-icon {
+    background: #e7f4ec;
+    color: #188038;
+}
+
+.teams-icon {
+    background: #eeebff;
+    color: #6264a7;
+}
+
+.bot-provider-copy {
+    display: grid;
+    flex: 1;
+    gap: 4px;
+}
+
+.bot-provider-copy strong {
+    color: var(--gray-700);
+    font-size: 12px;
+}
+
+.bot-provider-copy small {
+    color: var(--gray-400);
+    font-size: 10px;
+}
+
+.bot-provider-state {
+    color: var(--teal-mid);
+    font-size: 10px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.bot-provider.unavailable .bot-provider-state {
+    color: var(--gray-400);
+}
+
+.bot-join-form {
+    display: grid;
+    gap: 9px;
+    margin-top: 20px;
+}
+
+.bot-join-form label {
+    color: var(--gray-600);
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.bot-join-form input {
+    width: 100%;
+    min-width: 0;
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    color: var(--gray-700);
+    background: var(--white);
+    font-size: 12px;
+}
+
+.bot-join-form button:disabled {
+    cursor: wait;
+    opacity: .7;
+}
+
+.bot-modal-wait {
+    margin: 14px 0 0;
+    color: var(--gray-600);
+    font-size: 11px;
+    line-height: 1.5;
 }
 
 .record-button.is-recording {
@@ -1657,6 +1842,10 @@ nav {
 
     .primary-button {
         align-self: stretch;
+    }
+
+    .bot-modal {
+        padding: 26px 20px 22px;
     }
 
     .hero-panel {

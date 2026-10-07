@@ -143,6 +143,10 @@ function AppShell() {
     const [query, setQuery] = useState('');
     const [apiOnline, setApiOnline] = useState(false);
     const [uploading, setUploading] = useState(false);
+    const [meetUrl, setMeetUrl] = useState('');
+    const [joinBotModalOpen, setJoinBotModalOpen] = useState(false);
+    const [selectedBotProvider, setSelectedBotProvider] = useState('google-meet');
+    const [joiningMeet, setJoiningMeet] = useState(false);
     const [notice, setNotice] = useState('');
     const [apiBaseUrl, setApiBaseUrl] = useState(getApiBaseUrl);
     const [workspaceName, setWorkspaceName] = useState(() => localStorage.getItem('afterword.workspaceName') || '');
@@ -162,6 +166,7 @@ function AppShell() {
     const audioContextRef = useRef(null);
     const recordingChunksRef = useRef([]);
     const recordingTimerRef = useRef(null);
+    const meetProgressTimerRef = useRef(null);
     const audioMonitorTimerRef = useRef(null);
     const audioSignalDetectedRef = useRef(false);
 
@@ -243,6 +248,7 @@ function AppShell() {
 
     useEffect(() => () => {
         clearInterval(recordingTimerRef.current);
+        clearInterval(meetProgressTimerRef.current);
         clearInterval(audioMonitorTimerRef.current);
         streamRef.current?.getTracks().forEach((track) => track.stop());
         sourceStreamsRef.current.forEach((stream) => stream.getTracks().forEach((track) => track.stop()));
@@ -449,6 +455,65 @@ function AppShell() {
         event.target.value = '';
     }
 
+    async function joinMeet(event) {
+        event.preventDefault();
+        const link = meetUrl.trim();
+        if (!link || joiningMeet) return;
+
+        setJoiningMeet(true);
+        setNotice('Meet bot is joining and recording. This may take until the meeting ends...');
+        try {
+            const result = await api.recordings.joinMeet(link);
+            setApiOnline(true);
+            setJoiningMeet(false);
+            setJoinBotModalOpen(false);
+            setMeetUrl('');
+            setNotice('Meet recording captured. Transcription and AI processing are queued.');
+            try {
+                const meeting = normalizeMeeting(await api.meetings.get(result.meeting_id));
+                setMeetings((current) => [meeting, ...current.filter((item) => item.id !== meeting.id)]);
+            } catch (error) {
+                console.error('Could not load newly captured meeting', error);
+            }
+
+            clearInterval(meetProgressTimerRef.current);
+            meetProgressTimerRef.current = setInterval(async () => {
+                try {
+                    const status = await api.meetings.progress(result.meeting_id);
+                    const step = status.current_step || 'Processing';
+                    const progress = status.processing_progress ? ` (${status.processing_progress}%)` : '';
+                    if (status.processing_status === 'FAILED') {
+                        clearInterval(meetProgressTimerRef.current);
+                        setNotice(`Meeting processing failed: ${status.error_message || 'Unknown error'}`);
+                    } else if (status.processing_status === 'COMPLETED') {
+                        clearInterval(meetProgressTimerRef.current);
+                        const [details, transcript, decisions, actionItems] = await Promise.all([
+                            api.meetings.get(result.meeting_id),
+                            api.transcript.list(result.meeting_id),
+                            api.meetings.decisions.list(result.meeting_id),
+                            api.meetings.actionItems.list(result.meeting_id),
+                        ]);
+                        const completedMeeting = normalizeMeeting({
+                            ...details,
+                            transcript,
+                            decisions,
+                            action_items: actionItems,
+                        });
+                        setMeetings((current) => [completedMeeting, ...current.filter((item) => item.id !== completedMeeting.id)]);
+                        setNotice('Meeting transcription and AI results are ready.');
+                    } else {
+                        setNotice(`${step}${progress}...`);
+                    }
+                } catch (error) {
+                    console.error('Meet processing status check failed', error);
+                }
+            }, 2000);
+        } catch (error) {
+            setJoiningMeet(false);
+            setNotice(error instanceof Error ? `Could not record Google Meet: ${error.message}` : 'Could not record Google Meet.');
+        }
+    }
+
     function saveMicrophoneDevice(deviceId) {
         setMicrophoneDeviceId(deviceId);
         if (deviceId) localStorage.setItem('afterword.microphoneDeviceId', deviceId);
@@ -618,8 +683,8 @@ function AppShell() {
                 <header className="topbar"><div className="breadcrumbs">Local workspace <span>/</span> {view === 'detail' ? selectedMeeting?.title : view === 'overview' ? 'Overview' : view === 'actions' ? 'Action items' : view === 'settings' ? 'Settings' : 'Meetings'}</div><div className="topbar-actions"><button className="icon-button" aria-label="Search">⌕</button><button className="keyboard-hint">Ctrl K</button></div></header>
                 {notice && <div className="notice">{notice}<button onClick={() => setNotice('')}>Dismiss</button></div>}
                 <div className="page-wrap">
-                    {view === 'overview' && <Overview meetings={meetings} openActions={openActions} onOpenMeeting={openMeeting} onUpload={() => fileInput.current?.click()} onRecord={toggleRecording} recording={recording} recordingSeconds={recordingSeconds} workspaceName={user?.name || workspaceName} />}
-                    {view === 'meetings' && <MeetingLibrary meetings={filteredMeetings} query={query} setQuery={setQuery} onOpenMeeting={openMeeting} onUpload={() => fileInput.current?.click()} onRecord={toggleRecording} recording={recording} recordingSeconds={recordingSeconds} onRefresh={loadMeetingsFromDatabase} />}
+                    {view === 'overview' && <Overview meetings={meetings} openActions={openActions} onOpenMeeting={openMeeting} onUpload={() => fileInput.current?.click()} onRecord={toggleRecording} onJoinWithBot={() => setJoinBotModalOpen(true)} recording={recording} recordingSeconds={recordingSeconds} workspaceName={user?.name || workspaceName} />}
+                    {view === 'meetings' && <MeetingLibrary meetings={filteredMeetings} query={query} setQuery={setQuery} onOpenMeeting={openMeeting} onUpload={() => fileInput.current?.click()} onRecord={toggleRecording} onJoinWithBot={() => setJoinBotModalOpen(true)} recording={recording} recordingSeconds={recordingSeconds} onRefresh={loadMeetingsFromDatabase} />}
                     {view === 'actions' && <ActionView items={actionItems} onToggle={toggleAction} onOpenMeeting={openMeeting} />}
                     {view === 'settings' && <Settings apiBaseUrl={apiBaseUrl} apiOnline={apiOnline} workspaceName={workspaceName} onSaveApiBaseUrl={saveApiBaseUrl} onSaveWorkspaceName={saveWorkspaceName} audioDevices={audioDevices} microphoneDeviceId={microphoneDeviceId} onSaveMicrophoneDevice={saveMicrophoneDevice} />}
                     {view === 'detail' && selectedMeeting && <>
@@ -643,6 +708,17 @@ function AppShell() {
                 </div>
                 <input ref={fileInput} type="file" accept="audio/*,video/*,.webm,.mp4" hidden onChange={uploadRecording} />
                 {uploading && <div className="processing"><span className="spinner"></span><div><strong>Analyzing your recording</strong><small>Transcription, speakers, and takeaways</small></div></div>}
+                {joinBotModalOpen && <JoinBotModal
+                    meetUrl={meetUrl}
+                    onMeetUrlChange={setMeetUrl}
+                    onClose={() => {
+                        if (!joiningMeet) setJoinBotModalOpen(false);
+                    }}
+                    onJoin={joinMeet}
+                    joining={joiningMeet}
+                    selectedProvider={selectedBotProvider}
+                    onSelectProvider={setSelectedBotProvider}
+                />}
             </main>
         </div>
     )
@@ -656,10 +732,10 @@ function RecordingButton({ onRecord, recording, recordingSeconds }) {
     </button>;
 }
 
-function Overview({ meetings, openActions, onOpenMeeting, onUpload, onRecord, recording, recordingSeconds, workspaceName }) {
+function Overview({ meetings, openActions, onOpenMeeting, onUpload, onRecord, onJoinWithBot, recording, recordingSeconds, workspaceName }) {
     const totalMinutes = Math.round(meetings.reduce((sum, meeting) => sum + (meeting.duration_seconds || 0), 0) / 60);
     return <>
-        <PageIntro eyebrow="Monday, September 21, 2026" title={workspaceName ? `Good morning, ${workspaceName}.` : 'Good morning.'}><div className="intro-actions"><RecordingButton onRecord={onRecord} recording={recording} recordingSeconds={recordingSeconds} /><button className="primary-button" onClick={onUpload}><span>+</span> Import recording</button></div></PageIntro>
+        <PageIntro eyebrow="Monday, September 21, 2026" title={workspaceName ? `Good morning, ${workspaceName}.` : 'Good morning.'}><div className="intro-actions"><RecordingButton onRecord={onRecord} recording={recording} recordingSeconds={recordingSeconds} /><button className="record-button" onClick={onJoinWithBot}>Join with bot</button><button className="primary-button" onClick={onUpload}><span>+</span> Import recording</button></div></PageIntro>
         <section className="hero-panel"><div><div className="eyebrow warm">YOUR MEETING MEMORY</div><h2>Make every conversation<br /><em>move things forward.</em></h2><p>Transcripts, decisions, and next steps in one quiet place.</p></div><div className="hero-stats"><div><strong>{meetings.length}</strong><span>Meetings captured</span></div><div><strong>{totalMinutes}<small>m</small></strong><span>Conversation indexed</span></div></div></section>
         <div className="section-heading"><div><div className="eyebrow">RECENTLY CAPTURED</div><h2>Your meetings</h2></div><button className="text-button" onClick={() => document.querySelector('.nav-item:nth-child(2)')?.click()}>View all <span>→</span></button></div>
         {meetings.length ? <div className="meeting-grid">{meetings.slice(0, 3).map((meeting, index) => <MeetingCard key={meeting.id} meeting={meeting} index={index} onClick={() => onOpenMeeting(meeting.id)} />)}</div> : <div className="empty-state large">No meetings yet. Start a recording or import one to create your first meeting.</div>}
@@ -669,7 +745,42 @@ function Overview({ meetings, openActions, onOpenMeeting, onUpload, onRecord, re
 
 function MeetingCard({ meeting, index, onClick }) { return <button className={`meeting-card card-${index}`} onClick={onClick}><div className="card-top"><span className="waveform"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span>{formatDuration(meeting.duration_seconds)}</span></div><h3>{meeting.title}</h3><p>{getSummaryExcerpt(meeting.summary) || 'Transcript and meeting insights are ready to review.'}</p><div className="card-footer"><span>{meeting.date || new Date(meeting.started_at).toLocaleDateString()}</span><span className="arrow">↗</span></div></button>; }
 
-function MeetingLibrary({ meetings, query, setQuery, onOpenMeeting, onUpload, onRecord, recording, recordingSeconds, onRefresh }) { return <><PageIntro eyebrow="MEETING LIBRARY" title="All meetings"><div className="intro-actions"><RecordingButton onRecord={onRecord} recording={recording} recordingSeconds={recordingSeconds} /><button className="primary-button" onClick={onUpload}><span>+</span> Import recording</button></div></PageIntro><div className="library-toolbar"><div className="search-field"><span>⌕</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search meetings" /><kbd>⌘ F</kbd></div><div className="library-tools"><span className="result-count">{meetings.length} conversations</span><button className="refresh-button" onClick={onRefresh}>Refresh database</button></div></div><div className="library-list">{meetings.map((meeting) => <button className="library-row" key={meeting.id} onClick={() => onOpenMeeting(meeting.id)}><span className="row-date">{meeting.date || new Date(meeting.started_at).toLocaleDateString()}</span><span className="row-title"><strong>{meeting.title}</strong><small>{getSummaryExcerpt(meeting.summary) || 'No summary available yet.'}</small></span><span className="row-duration">{formatDuration(meeting.duration_seconds)}</span><span className="row-arrow">→</span></button>)}</div>{!meetings.length && <div className="empty-state large">No meetings match that search.</div>}</>; }
+function MeetingLibrary({ meetings, query, setQuery, onOpenMeeting, onUpload, onRecord, onJoinWithBot, recording, recordingSeconds, onRefresh }) { return <><PageIntro eyebrow="MEETING LIBRARY" title="All meetings"><div className="intro-actions"><RecordingButton onRecord={onRecord} recording={recording} recordingSeconds={recordingSeconds} /><button className="record-button" onClick={onJoinWithBot}>Join with bot</button><button className="primary-button" onClick={onUpload}><span>+</span> Import recording</button></div></PageIntro><div className="library-toolbar"><div className="search-field"><span>⌕</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search meetings" /><kbd>⌘ F</kbd></div><div className="library-tools"><span className="result-count">{meetings.length} conversations</span><button className="refresh-button" onClick={onRefresh}>Refresh database</button></div></div><div className="library-list">{meetings.map((meeting) => <button className="library-row" key={meeting.id} onClick={() => onOpenMeeting(meeting.id)}><span className="row-date">{meeting.date || new Date(meeting.started_at).toLocaleDateString()}</span><span className="row-title"><strong>{meeting.title}</strong><small>{getSummaryExcerpt(meeting.summary) || 'No summary available yet.'}</small></span><span className="row-duration">{formatDuration(meeting.duration_seconds)}</span><span className="row-arrow">→</span></button>)}</div>{!meetings.length && <div className="empty-state large">No meetings match that search.</div>}</>; }
+
+function JoinBotModal({ meetUrl, onMeetUrlChange, onClose, onJoin, joining, selectedProvider, onSelectProvider }) {
+    function handleKeyDown(event) {
+        if (event.key === 'Escape' && !joining) onClose();
+    }
+
+    return <div className="bot-modal-backdrop" onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !joining) onClose();
+    }}>
+        <section className="bot-modal" role="dialog" aria-modal="true" aria-labelledby="join-bot-title" onKeyDown={handleKeyDown}>
+            <button className="bot-modal-close" type="button" onClick={onClose} disabled={joining} aria-label="Close dialog">×</button>
+            <div className="eyebrow">MEETING CAPTURE</div>
+            <h2 id="join-bot-title">Join with a bot</h2>
+            <p className="bot-modal-description">Choose a meeting platform and we’ll send a notetaker to capture the conversation.</p>
+            <div className="bot-provider-list" aria-label="Choose a meeting platform">
+                <button className={`bot-provider ${selectedProvider === 'google-meet' ? 'selected' : ''}`} type="button" onClick={() => onSelectProvider('google-meet')} disabled={joining}>
+                    <span className="bot-provider-icon meet-icon">M</span>
+                    <span className="bot-provider-copy"><strong>Google Meet</strong><small>Join and record with the Meet bot</small></span>
+                    <span className="bot-provider-state">{selectedProvider === 'google-meet' ? 'Selected' : 'Available'}</span>
+                </button>
+                <button className="bot-provider unavailable" type="button" disabled aria-disabled="true">
+                    <span className="bot-provider-icon teams-icon">T</span>
+                    <span className="bot-provider-copy"><strong>Microsoft Teams</strong><small>Teams bot integration is in progress</small></span>
+                    <span className="bot-provider-state">Coming soon</span>
+                </button>
+            </div>
+            {selectedProvider === 'google-meet' && <form className="bot-join-form" onSubmit={onJoin}>
+                <label htmlFor="meet-url">Google Meet link</label>
+                <input id="meet-url" type="url" value={meetUrl} onChange={(event) => onMeetUrlChange(event.target.value)} placeholder="https://meet.google.com/abc-defg-hij" required disabled={joining} autoFocus />
+                <button className="primary-button" type="submit" disabled={joining}>{joining ? 'Joining and recording…' : 'Join and record'}</button>
+            </form>}
+            {joining && <p className="bot-modal-wait">The bot is working. Keep this window open until it has joined and finished recording.</p>}
+        </section>
+    </div>;
+}
 
 function ActionRow({ item, onToggle }) { return <div className="action-row"><button className={`checkbox ${item.completed ? 'checked' : ''}`} onClick={() => onToggle(item)}>{item.completed ? '✓' : ''}</button><div><strong className={item.completed ? 'completed-text' : ''}>{item.task}</strong><small>{item.assignee || 'Unassigned'} · {item.meetingTitle || 'Meeting'}</small></div></div>; }
 
@@ -771,6 +882,8 @@ function OrganizationMembers() {
     const [inviteEmail, setInviteEmail] = useState('');
     const [inviteRole, setInviteRole] = useState('member');
     const [notice, setNotice] = useState('');
+    const [inviteLink, setInviteLink] = useState('');
+    const [inviteLinkCopied, setInviteLinkCopied] = useState(false);
 
     async function loadMembers() {
         try {
@@ -786,12 +899,25 @@ function OrganizationMembers() {
     async function sendInvite(event) {
         event.preventDefault();
         try {
-            await api.auth.inviteMember({ email: inviteEmail, name: inviteName, role: inviteRole });
+            const { token } = await api.auth.inviteMember({ email: inviteEmail, name: inviteName, role: inviteRole });
+            const url = new URL(window.location.href);
+            url.searchParams.set('invite', token);
+            setInviteLink(url.toString());
+            setInviteLinkCopied(false);
             setNotice(`Invitation sent to ${inviteEmail}.`);
             setInviteEmail('');
             setInviteName('');
         } catch (error) {
             setNotice(error instanceof Error ? error.message : 'Could not send invitation.');
+        }
+    }
+
+    async function copyInviteLink() {
+        try {
+            await navigator.clipboard.writeText(inviteLink);
+            setInviteLinkCopied(true);
+        } catch {
+            setNotice('Could not copy the invitation link.');
         }
     }
 
@@ -832,6 +958,12 @@ function OrganizationMembers() {
             </select>
             <button className="primary-button" type="submit">Invite</button>
         </form>
+        {inviteLink && <div className="invite-link-row">
+            <input className="settings-input" aria-label="Invitation link" value={inviteLink} readOnly />
+            <button className="primary-button" type="button" onClick={copyInviteLink}>
+                {inviteLinkCopied ? 'Copied' : 'Copy link'}
+            </button>
+        </div>}
         <div className="member-list">
             {members.map((member) => {
                 const isSelf = member.id === user?.id;
