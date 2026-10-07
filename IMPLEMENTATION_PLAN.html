@@ -1,0 +1,636 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>IMPLEMENTATION_PLAN.md</title>
+  <style>
+:root {
+  color-scheme: light;
+  --sm-page-bg: #ffffff;
+  --sm-text: #20242a;
+  --sm-muted: #667085;
+  --sm-border: #d8dee8;
+  --sm-accent: #2563eb;
+  --sm-code-bg: #f6f8fb;
+  --sm-code-header-bg: #eef2f7;
+  --sm-code-border: #d8dee8;
+  --sm-code-text: #172033;
+  --sm-syntax-keyword: #7c3aed;
+  --sm-syntax-function: #0f766e;
+  --sm-syntax-string: #b45309;
+}
+
+body {
+  margin: 0;
+  color: var(--sm-text);
+  background: var(--sm-page-bg);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  line-height: 1.68;
+}
+
+.markdown-body {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 44px 54px 72px;
+  box-sizing: border-box;
+}
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  margin: 1.55em 0 0.65em;
+  line-height: 1.25;
+}
+
+h1 {
+  padding-bottom: 0.35em;
+  border-bottom: 1px solid var(--sm-border);
+  font-size: 2.2em;
+}
+
+h2 {
+  padding-bottom: 0.25em;
+  border-bottom: 1px solid var(--sm-border);
+  font-size: 1.65em;
+}
+
+a {
+  color: var(--sm-accent);
+}
+
+blockquote {
+  margin: 1.1em 0;
+  padding: 0.8em 1em;
+  border-left: 4px solid var(--sm-accent);
+  background: #f8fafc;
+  color: #344054;
+}
+
+table {
+  width: 100%;
+  margin: 1.2em 0;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  padding: 0.58em 0.75em;
+  border: 1px solid var(--sm-border);
+}
+
+th {
+  background: #f8fafc;
+  font-weight: 700;
+}
+
+img {
+  max-width: 100%;
+  height: auto;
+}
+
+:not(pre) > code {
+  padding: 0.15em 0.35em;
+  border-radius: 4px;
+  background: var(--sm-code-bg);
+  color: #9f1239;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.code-block,
+.diagram-block,
+.math-block {
+  --sm-render-block-bg: var(--sm-code-bg);
+  --sm-render-block-header-bg: var(--sm-code-header-bg);
+  --sm-render-block-border: var(--sm-code-border);
+  --sm-render-block-text: var(--sm-code-text);
+  --sm-render-block-muted: var(--sm-muted);
+  overflow: hidden;
+  margin: 1.2em 0;
+  border: 1px solid var(--sm-render-block-border);
+  border-radius: 6px;
+  background: var(--sm-render-block-bg);
+}
+
+.code-block figcaption,
+.diagram-block figcaption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.45em 0.75em;
+  border-bottom: 1px solid var(--sm-render-block-border);
+  background: var(--sm-render-block-header-bg);
+  color: var(--sm-render-block-muted);
+  font-size: 0.85em;
+}
+
+.code-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4em;
+}
+
+.code-color-toggle,
+.copy-code {
+  min-height: 1.8em;
+  padding: 0 0.65em;
+  border: 1px solid var(--sm-render-block-border);
+  border-radius: 4px;
+  color: var(--sm-render-block-muted);
+  background: transparent;
+  cursor: pointer;
+}
+
+.code-color-toggle:hover,
+.code-color-toggle:focus,
+.copy-code:hover,
+.copy-code:focus {
+  color: var(--sm-render-block-text);
+  background: var(--sm-render-block-bg);
+}
+
+.code-block pre,
+.diagram-block pre {
+  margin: 0;
+  padding: 1em;
+  overflow: auto;
+  background: var(--sm-render-block-bg);
+}
+
+.code-block code {
+  display: block;
+  color: var(--sm-render-block-text);
+  background: transparent;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  line-height: 1.55;
+}
+
+.code-block .shiki {
+  color: var(--shiki-light, var(--sm-render-block-text));
+  white-space: normal;
+}
+
+.code-block .shiki span {
+  color: var(--shiki-light, var(--sm-render-block-text));
+}
+
+.code-block .shiki .line {
+  display: block;
+  min-height: 1.55em;
+  white-space: pre;
+}
+
+.code-block.render-block-tone-dark .shiki,
+.code-block.render-block-tone-dark .shiki span {
+  color: var(--shiki-dark, var(--sm-render-block-text));
+}
+
+.code-block.render-block-tone-light .shiki,
+.code-block.render-block-tone-light .shiki span {
+  color: var(--shiki-light, var(--sm-render-block-text));
+}
+
+@media (prefers-color-scheme: dark) {
+  .code-block:not(.render-block-tone-light) .shiki,
+  .code-block:not(.render-block-tone-light) .shiki span {
+    color: var(--shiki-dark, var(--sm-render-block-text));
+  }
+}
+
+.diagram-block .mermaid {
+  color: var(--sm-render-block-text);
+  background: var(--sm-render-block-bg);
+}
+
+.render-block-tone-light {
+  --sm-render-block-bg: #f8fafc;
+  --sm-render-block-header-bg: #eef2f7;
+  --sm-render-block-border: #cbd5e1;
+  --sm-render-block-text: #18202d;
+  --sm-render-block-muted: #475569;
+  --sm-code-text: #18202d;
+}
+
+.render-block-tone-dark {
+  --sm-render-block-bg: #101722;
+  --sm-render-block-header-bg: #1b2432;
+  --sm-render-block-border: #334155;
+  --sm-render-block-text: #f8fafc;
+  --sm-render-block-muted: #cbd5e1;
+  --sm-code-text: #f8fafc;
+}
+
+.math-block {
+  padding: 1em;
+}
+
+.footnotes {
+  margin-top: 2em;
+  padding-top: 1em;
+  border-top: 1px solid var(--sm-border);
+  color: var(--sm-muted);
+  font-size: 0.92em;
+}
+
+@page {
+  margin: 1cm;
+}
+
+</style>
+<style>
+@font-face{font-display:block;font-family:KaTeX_AMS;font-style:normal;font-weight:400;src:url(fonts/KaTeX_AMS-Regular.woff2) format("woff2"),url(fonts/KaTeX_AMS-Regular.woff) format("woff"),url(fonts/KaTeX_AMS-Regular.ttf) format("truetype")}@font-face{font-display:block;font-family:KaTeX_Caligraphic;font-style:normal;font-weight:700;src:url(fonts/KaTeX_Caligraphic-Bold.woff2) format("woff2"),url(fonts/KaTeX_Caligraphic-Bold.woff) format("woff"),url(fonts/KaTeX_Caligraphic-Bold.ttf) format("truetype")}@font-face{font-display:block;font-family:KaTeX_Caligraphic;font-style:normal;font-weight:400;src:url(fonts/KaTeX_Caligraphic-Regular.woff2) format("woff2"),url(fonts/KaTeX_Caligraphic-Regular.woff) format("woff"),url(fonts/KaTeX_Caligraphic-Regular.ttf) format("truetype")}@font-face{font-display:block;font-family:KaTeX_Fraktur;font-style:normal;font-weight:700;src:url(fonts/KaTeX_Fraktur-Bold.woff2) format("woff2"),url(fonts/KaTeX_Fraktur-Bold.woff) format("woff"),url(fonts/KaTeX_Fraktur-Bold.ttf) format("truetype")}@font-face{font-display:block;font-family:KaTeX_Fraktur;font-style:normal;font-weight:400;src:url(fonts/KaTeX_Fraktur-Regular.woff2) format("woff2"),url(fonts/KaTeX_Fraktur-Regular.woff) format("woff"),url(fonts/KaTeX_Fraktur-Regular.ttf) format("truetype")}@font-face{font-display:block;font-family:KaTeX_Main;font-style:normal;font-weight:700;src:url(fonts/KaTeX_Main-Bold.woff2) format("woff2"),url(fonts/KaTeX_Main-Bold.woff) format("woff"),url(fonts/KaTeX_Main-Bold.ttf) format("truetype")}@font-face{font-display:block;font-family:KaTeX_Main;font-style:italic;font-weight:700;src:url(fonts/KaTeX_Main-BoldItalic.woff2) format("woff2"),url(fonts/KaTeX_Main-BoldItalic.woff) format("woff"),url(fonts/KaTeX_Main-BoldItalic.ttf) format("truetype")}@font-face{font-display:block;font-family:KaTeX_Main;font-style:italic;font-weight:400;src:url(fonts/KaTeX_Main-Italic.woff2) format("woff2"),url(fonts/KaTeX_Main-Italic.woff) format("woff"),url(fonts/KaTeX_Main-Italic.ttf) format("truetype")}@font-face{font-display:block;font-family:KaTeX_Main;font-style:normal;font-weight:400;src:url(fonts/KaTeX_Main-Regular.woff2) format("woff2"),url(fonts/KaTeX_Main-Regular.woff) format("woff"),url(fonts/KaTeX_Main-Regular.ttf) format("truetype")}@font-face{font-display:block;font-family:KaTeX_Math;font-style:italic;font-weight:700;src:url(fonts/KaTeX_Math-BoldItalic.woff2) format("woff2"),url(fonts/KaTeX_Math-BoldItalic.woff) format("woff"),url(fonts/KaTeX_Math-BoldItalic.ttf) format("truetype")}@font-face{font-display:block;font-family:KaTeX_Math;font-style:italic;font-weight:400;src:url(fonts/KaTeX_Math-Italic.woff2) format("woff2"),url(fonts/KaTeX_Math-Italic.woff) format("woff"),url(fonts/KaTeX_Math-Italic.ttf) format("truetype")}@font-face{font-display:block;font-family:"KaTeX_SansSerif";font-style:normal;font-weight:700;src:url(fonts/KaTeX_SansSerif-Bold.woff2) format("woff2"),url(fonts/KaTeX_SansSerif-Bold.woff) format("woff"),url(fonts/KaTeX_SansSerif-Bold.ttf) format("truetype")}@font-face{font-display:block;font-family:"KaTeX_SansSerif";font-style:italic;font-weight:400;src:url(fonts/KaTeX_SansSerif-Italic.woff2) format("woff2"),url(fonts/KaTeX_SansSerif-Italic.woff) format("woff"),url(fonts/KaTeX_SansSerif-Italic.ttf) format("truetype")}@font-face{font-display:block;font-family:"KaTeX_SansSerif";font-style:normal;font-weight:400;src:url(fonts/KaTeX_SansSerif-Regular.woff2) format("woff2"),url(fonts/KaTeX_SansSerif-Regular.woff) format("woff"),url(fonts/KaTeX_SansSerif-Regular.ttf) format("truetype")}@font-face{font-display:block;font-family:KaTeX_Script;font-style:normal;font-weight:400;src:url(fonts/KaTeX_Script-Regular.woff2) format("woff2"),url(fonts/KaTeX_Script-Regular.woff) format("woff"),url(fonts/KaTeX_Script-Regular.ttf) format("truetype")}@font-face{font-display:block;font-family:KaTeX_Size1;font-style:normal;font-weight:400;src:url(fonts/KaTeX_Size1-Regular.woff2) format("woff2"),url(fonts/KaTeX_Size1-Regular.woff) format("woff"),url(fonts/KaTeX_Size1-Regular.ttf) format("truetype")}@font-face{font-display:block;font-family:KaTeX_Size2;font-style:normal;font-weight:400;src:url(fonts/KaTeX_Size2-Regular.woff2) format("woff2"),url(fonts/KaTeX_Size2-Regular.woff) format("woff"),url(fonts/KaTeX_Size2-Regular.ttf) format("truetype")}@font-face{font-display:block;font-family:KaTeX_Size3;font-style:normal;font-weight:400;src:url(fonts/KaTeX_Size3-Regular.woff2) format("woff2"),url(fonts/KaTeX_Size3-Regular.woff) format("woff"),url(fonts/KaTeX_Size3-Regular.ttf) format("truetype")}@font-face{font-display:block;font-family:KaTeX_Size4;font-style:normal;font-weight:400;src:url(fonts/KaTeX_Size4-Regular.woff2) format("woff2"),url(fonts/KaTeX_Size4-Regular.woff) format("woff"),url(fonts/KaTeX_Size4-Regular.ttf) format("truetype")}@font-face{font-display:block;font-family:KaTeX_Typewriter;font-style:normal;font-weight:400;src:url(fonts/KaTeX_Typewriter-Regular.woff2) format("woff2"),url(fonts/KaTeX_Typewriter-Regular.woff) format("woff"),url(fonts/KaTeX_Typewriter-Regular.ttf) format("truetype")}.katex{font:normal 1.21em KaTeX_Main,Times New Roman,serif;line-height:1.2;position:relative;text-indent:0;text-rendering:auto}.katex *{-ms-high-contrast-adjust:none!important;border-color:currentColor}.katex .katex-version:after{content:"0.16.45"}.katex .katex-mathml{clip:rect(1px,1px,1px,1px);border:0;height:1px;overflow:hidden;padding:0;position:absolute;width:1px}.katex .katex-html>.newline{display:block}.katex .base{position:relative;white-space:nowrap;width:-webkit-min-content;width:-moz-min-content;width:min-content}.katex .base,.katex .strut{display:inline-block}.katex .textbf{font-weight:700}.katex .textit{font-style:italic}.katex .textrm{font-family:KaTeX_Main}.katex .textsf{font-family:KaTeX_SansSerif}.katex .texttt{font-family:KaTeX_Typewriter}.katex .mathnormal{font-family:KaTeX_Math;font-style:italic}.katex .mathit{font-family:KaTeX_Main;font-style:italic}.katex .mathrm{font-style:normal}.katex .mathbf{font-family:KaTeX_Main;font-weight:700}.katex .boldsymbol{font-family:KaTeX_Math;font-style:italic;font-weight:700}.katex .amsrm,.katex .mathbb,.katex .textbb{font-family:KaTeX_AMS}.katex .mathcal{font-family:KaTeX_Caligraphic}.katex .mathfrak,.katex .textfrak{font-family:KaTeX_Fraktur}.katex .mathboldfrak,.katex .textboldfrak{font-family:KaTeX_Fraktur;font-weight:700}.katex .mathtt{font-family:KaTeX_Typewriter}.katex .mathscr,.katex .textscr{font-family:KaTeX_Script}.katex .mathsf,.katex .textsf{font-family:KaTeX_SansSerif}.katex .mathboldsf,.katex .textboldsf{font-family:KaTeX_SansSerif;font-weight:700}.katex .mathitsf,.katex .mathsfit,.katex .textitsf{font-family:KaTeX_SansSerif;font-style:italic}.katex .mainrm{font-family:KaTeX_Main;font-style:normal}.katex .vlist-t{border-collapse:collapse;display:inline-table;table-layout:fixed}.katex .vlist-r{display:table-row}.katex .vlist{display:table-cell;position:relative;vertical-align:bottom}.katex .vlist>span{display:block;height:0;position:relative}.katex .vlist>span>span{display:inline-block}.katex .vlist>span>.pstrut{overflow:hidden;width:0}.katex .vlist-t2{margin-right:-2px}.katex .vlist-s{display:table-cell;font-size:1px;min-width:2px;vertical-align:bottom;width:2px}.katex .vbox{align-items:baseline;display:inline-flex;flex-direction:column}.katex .hbox{width:100%}.katex .hbox,.katex .thinbox{display:inline-flex;flex-direction:row}.katex .thinbox{max-width:0;width:0}.katex .msupsub{text-align:left}.katex .mfrac>span>span{text-align:center}.katex .mfrac .frac-line{border-bottom-style:solid;display:inline-block;width:100%}.katex .hdashline,.katex .hline,.katex .mfrac .frac-line,.katex .overline .overline-line,.katex .rule,.katex .underline .underline-line{min-height:1px}.katex .mspace{display:inline-block}.katex .smash{display:inline;line-height:0}.katex .clap,.katex .llap,.katex .rlap{position:relative;width:0}.katex .clap>.inner,.katex .llap>.inner,.katex .rlap>.inner{position:absolute}.katex .clap>.fix,.katex .llap>.fix,.katex .rlap>.fix{display:inline-block}.katex .llap>.inner{right:0}.katex .clap>.inner,.katex .rlap>.inner{left:0}.katex .clap>.inner>span{margin-left:-50%;margin-right:50%}.katex .rule{border:0 solid;display:inline-block;position:relative}.katex .hline,.katex .overline .overline-line,.katex .underline .underline-line{border-bottom-style:solid;display:inline-block;width:100%}.katex .hdashline{border-bottom-style:dashed;display:inline-block;width:100%}.katex .sqrt>.root{margin-left:.2777777778em;margin-right:-.5555555556em}.katex .fontsize-ensurer.reset-size1.size1,.katex .sizing.reset-size1.size1{font-size:1em}.katex .fontsize-ensurer.reset-size1.size2,.katex .sizing.reset-size1.size2{font-size:1.2em}.katex .fontsize-ensurer.reset-size1.size3,.katex .sizing.reset-size1.size3{font-size:1.4em}.katex .fontsize-ensurer.reset-size1.size4,.katex .sizing.reset-size1.size4{font-size:1.6em}.katex .fontsize-ensurer.reset-size1.size5,.katex .sizing.reset-size1.size5{font-size:1.8em}.katex .fontsize-ensurer.reset-size1.size6,.katex .sizing.reset-size1.size6{font-size:2em}.katex .fontsize-ensurer.reset-size1.size7,.katex .sizing.reset-size1.size7{font-size:2.4em}.katex .fontsize-ensurer.reset-size1.size8,.katex .sizing.reset-size1.size8{font-size:2.88em}.katex .fontsize-ensurer.reset-size1.size9,.katex .sizing.reset-size1.size9{font-size:3.456em}.katex .fontsize-ensurer.reset-size1.size10,.katex .sizing.reset-size1.size10{font-size:4.148em}.katex .fontsize-ensurer.reset-size1.size11,.katex .sizing.reset-size1.size11{font-size:4.976em}.katex .fontsize-ensurer.reset-size2.size1,.katex .sizing.reset-size2.size1{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size2.size2,.katex .sizing.reset-size2.size2{font-size:1em}.katex .fontsize-ensurer.reset-size2.size3,.katex .sizing.reset-size2.size3{font-size:1.1666666667em}.katex .fontsize-ensurer.reset-size2.size4,.katex .sizing.reset-size2.size4{font-size:1.3333333333em}.katex .fontsize-ensurer.reset-size2.size5,.katex .sizing.reset-size2.size5{font-size:1.5em}.katex .fontsize-ensurer.reset-size2.size6,.katex .sizing.reset-size2.size6{font-size:1.6666666667em}.katex .fontsize-ensurer.reset-size2.size7,.katex .sizing.reset-size2.size7{font-size:2em}.katex .fontsize-ensurer.reset-size2.size8,.katex .sizing.reset-size2.size8{font-size:2.4em}.katex .fontsize-ensurer.reset-size2.size9,.katex .sizing.reset-size2.size9{font-size:2.88em}.katex .fontsize-ensurer.reset-size2.size10,.katex .sizing.reset-size2.size10{font-size:3.4566666667em}.katex .fontsize-ensurer.reset-size2.size11,.katex .sizing.reset-size2.size11{font-size:4.1466666667em}.katex .fontsize-ensurer.reset-size3.size1,.katex .sizing.reset-size3.size1{font-size:.7142857143em}.katex .fontsize-ensurer.reset-size3.size2,.katex .sizing.reset-size3.size2{font-size:.8571428571em}.katex .fontsize-ensurer.reset-size3.size3,.katex .sizing.reset-size3.size3{font-size:1em}.katex .fontsize-ensurer.reset-size3.size4,.katex .sizing.reset-size3.size4{font-size:1.1428571429em}.katex .fontsize-ensurer.reset-size3.size5,.katex .sizing.reset-size3.size5{font-size:1.2857142857em}.katex .fontsize-ensurer.reset-size3.size6,.katex .sizing.reset-size3.size6{font-size:1.4285714286em}.katex .fontsize-ensurer.reset-size3.size7,.katex .sizing.reset-size3.size7{font-size:1.7142857143em}.katex .fontsize-ensurer.reset-size3.size8,.katex .sizing.reset-size3.size8{font-size:2.0571428571em}.katex .fontsize-ensurer.reset-size3.size9,.katex .sizing.reset-size3.size9{font-size:2.4685714286em}.katex .fontsize-ensurer.reset-size3.size10,.katex .sizing.reset-size3.size10{font-size:2.9628571429em}.katex .fontsize-ensurer.reset-size3.size11,.katex .sizing.reset-size3.size11{font-size:3.5542857143em}.katex .fontsize-ensurer.reset-size4.size1,.katex .sizing.reset-size4.size1{font-size:.625em}.katex .fontsize-ensurer.reset-size4.size2,.katex .sizing.reset-size4.size2{font-size:.75em}.katex .fontsize-ensurer.reset-size4.size3,.katex .sizing.reset-size4.size3{font-size:.875em}.katex .fontsize-ensurer.reset-size4.size4,.katex .sizing.reset-size4.size4{font-size:1em}.katex .fontsize-ensurer.reset-size4.size5,.katex .sizing.reset-size4.size5{font-size:1.125em}.katex .fontsize-ensurer.reset-size4.size6,.katex .sizing.reset-size4.size6{font-size:1.25em}.katex .fontsize-ensurer.reset-size4.size7,.katex .sizing.reset-size4.size7{font-size:1.5em}.katex .fontsize-ensurer.reset-size4.size8,.katex .sizing.reset-size4.size8{font-size:1.8em}.katex .fontsize-ensurer.reset-size4.size9,.katex .sizing.reset-size4.size9{font-size:2.16em}.katex .fontsize-ensurer.reset-size4.size10,.katex .sizing.reset-size4.size10{font-size:2.5925em}.katex .fontsize-ensurer.reset-size4.size11,.katex .sizing.reset-size4.size11{font-size:3.11em}.katex .fontsize-ensurer.reset-size5.size1,.katex .sizing.reset-size5.size1{font-size:.5555555556em}.katex .fontsize-ensurer.reset-size5.size2,.katex .sizing.reset-size5.size2{font-size:.6666666667em}.katex .fontsize-ensurer.reset-size5.size3,.katex .sizing.reset-size5.size3{font-size:.7777777778em}.katex .fontsize-ensurer.reset-size5.size4,.katex .sizing.reset-size5.size4{font-size:.8888888889em}.katex .fontsize-ensurer.reset-size5.size5,.katex .sizing.reset-size5.size5{font-size:1em}.katex .fontsize-ensurer.reset-size5.size6,.katex .sizing.reset-size5.size6{font-size:1.1111111111em}.katex .fontsize-ensurer.reset-size5.size7,.katex .sizing.reset-size5.size7{font-size:1.3333333333em}.katex .fontsize-ensurer.reset-size5.size8,.katex .sizing.reset-size5.size8{font-size:1.6em}.katex .fontsize-ensurer.reset-size5.size9,.katex .sizing.reset-size5.size9{font-size:1.92em}.katex .fontsize-ensurer.reset-size5.size10,.katex .sizing.reset-size5.size10{font-size:2.3044444444em}.katex .fontsize-ensurer.reset-size5.size11,.katex .sizing.reset-size5.size11{font-size:2.7644444444em}.katex .fontsize-ensurer.reset-size6.size1,.katex .sizing.reset-size6.size1{font-size:.5em}.katex .fontsize-ensurer.reset-size6.size2,.katex .sizing.reset-size6.size2{font-size:.6em}.katex .fontsize-ensurer.reset-size6.size3,.katex .sizing.reset-size6.size3{font-size:.7em}.katex .fontsize-ensurer.reset-size6.size4,.katex .sizing.reset-size6.size4{font-size:.8em}.katex .fontsize-ensurer.reset-size6.size5,.katex .sizing.reset-size6.size5{font-size:.9em}.katex .fontsize-ensurer.reset-size6.size6,.katex .sizing.reset-size6.size6{font-size:1em}.katex .fontsize-ensurer.reset-size6.size7,.katex .sizing.reset-size6.size7{font-size:1.2em}.katex .fontsize-ensurer.reset-size6.size8,.katex .sizing.reset-size6.size8{font-size:1.44em}.katex .fontsize-ensurer.reset-size6.size9,.katex .sizing.reset-size6.size9{font-size:1.728em}.katex .fontsize-ensurer.reset-size6.size10,.katex .sizing.reset-size6.size10{font-size:2.074em}.katex .fontsize-ensurer.reset-size6.size11,.katex .sizing.reset-size6.size11{font-size:2.488em}.katex .fontsize-ensurer.reset-size7.size1,.katex .sizing.reset-size7.size1{font-size:.4166666667em}.katex .fontsize-ensurer.reset-size7.size2,.katex .sizing.reset-size7.size2{font-size:.5em}.katex .fontsize-ensurer.reset-size7.size3,.katex .sizing.reset-size7.size3{font-size:.5833333333em}.katex .fontsize-ensurer.reset-size7.size4,.katex .sizing.reset-size7.size4{font-size:.6666666667em}.katex .fontsize-ensurer.reset-size7.size5,.katex .sizing.reset-size7.size5{font-size:.75em}.katex .fontsize-ensurer.reset-size7.size6,.katex .sizing.reset-size7.size6{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size7.size7,.katex .sizing.reset-size7.size7{font-size:1em}.katex .fontsize-ensurer.reset-size7.size8,.katex .sizing.reset-size7.size8{font-size:1.2em}.katex .fontsize-ensurer.reset-size7.size9,.katex .sizing.reset-size7.size9{font-size:1.44em}.katex .fontsize-ensurer.reset-size7.size10,.katex .sizing.reset-size7.size10{font-size:1.7283333333em}.katex .fontsize-ensurer.reset-size7.size11,.katex .sizing.reset-size7.size11{font-size:2.0733333333em}.katex .fontsize-ensurer.reset-size8.size1,.katex .sizing.reset-size8.size1{font-size:.3472222222em}.katex .fontsize-ensurer.reset-size8.size2,.katex .sizing.reset-size8.size2{font-size:.4166666667em}.katex .fontsize-ensurer.reset-size8.size3,.katex .sizing.reset-size8.size3{font-size:.4861111111em}.katex .fontsize-ensurer.reset-size8.size4,.katex .sizing.reset-size8.size4{font-size:.5555555556em}.katex .fontsize-ensurer.reset-size8.size5,.katex .sizing.reset-size8.size5{font-size:.625em}.katex .fontsize-ensurer.reset-size8.size6,.katex .sizing.reset-size8.size6{font-size:.6944444444em}.katex .fontsize-ensurer.reset-size8.size7,.katex .sizing.reset-size8.size7{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size8.size8,.katex .sizing.reset-size8.size8{font-size:1em}.katex .fontsize-ensurer.reset-size8.size9,.katex .sizing.reset-size8.size9{font-size:1.2em}.katex .fontsize-ensurer.reset-size8.size10,.katex .sizing.reset-size8.size10{font-size:1.4402777778em}.katex .fontsize-ensurer.reset-size8.size11,.katex .sizing.reset-size8.size11{font-size:1.7277777778em}.katex .fontsize-ensurer.reset-size9.size1,.katex .sizing.reset-size9.size1{font-size:.2893518519em}.katex .fontsize-ensurer.reset-size9.size2,.katex .sizing.reset-size9.size2{font-size:.3472222222em}.katex .fontsize-ensurer.reset-size9.size3,.katex .sizing.reset-size9.size3{font-size:.4050925926em}.katex .fontsize-ensurer.reset-size9.size4,.katex .sizing.reset-size9.size4{font-size:.462962963em}.katex .fontsize-ensurer.reset-size9.size5,.katex .sizing.reset-size9.size5{font-size:.5208333333em}.katex .fontsize-ensurer.reset-size9.size6,.katex .sizing.reset-size9.size6{font-size:.5787037037em}.katex .fontsize-ensurer.reset-size9.size7,.katex .sizing.reset-size9.size7{font-size:.6944444444em}.katex .fontsize-ensurer.reset-size9.size8,.katex .sizing.reset-size9.size8{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size9.size9,.katex .sizing.reset-size9.size9{font-size:1em}.katex .fontsize-ensurer.reset-size9.size10,.katex .sizing.reset-size9.size10{font-size:1.2002314815em}.katex .fontsize-ensurer.reset-size9.size11,.katex .sizing.reset-size9.size11{font-size:1.4398148148em}.katex .fontsize-ensurer.reset-size10.size1,.katex .sizing.reset-size10.size1{font-size:.2410800386em}.katex .fontsize-ensurer.reset-size10.size2,.katex .sizing.reset-size10.size2{font-size:.2892960463em}.katex .fontsize-ensurer.reset-size10.size3,.katex .sizing.reset-size10.size3{font-size:.337512054em}.katex .fontsize-ensurer.reset-size10.size4,.katex .sizing.reset-size10.size4{font-size:.3857280617em}.katex .fontsize-ensurer.reset-size10.size5,.katex .sizing.reset-size10.size5{font-size:.4339440694em}.katex .fontsize-ensurer.reset-size10.size6,.katex .sizing.reset-size10.size6{font-size:.4821600771em}.katex .fontsize-ensurer.reset-size10.size7,.katex .sizing.reset-size10.size7{font-size:.5785920926em}.katex .fontsize-ensurer.reset-size10.size8,.katex .sizing.reset-size10.size8{font-size:.6943105111em}.katex .fontsize-ensurer.reset-size10.size9,.katex .sizing.reset-size10.size9{font-size:.8331726133em}.katex .fontsize-ensurer.reset-size10.size10,.katex .sizing.reset-size10.size10{font-size:1em}.katex .fontsize-ensurer.reset-size10.size11,.katex .sizing.reset-size10.size11{font-size:1.1996142719em}.katex .fontsize-ensurer.reset-size11.size1,.katex .sizing.reset-size11.size1{font-size:.2009646302em}.katex .fontsize-ensurer.reset-size11.size2,.katex .sizing.reset-size11.size2{font-size:.2411575563em}.katex .fontsize-ensurer.reset-size11.size3,.katex .sizing.reset-size11.size3{font-size:.2813504823em}.katex .fontsize-ensurer.reset-size11.size4,.katex .sizing.reset-size11.size4{font-size:.3215434084em}.katex .fontsize-ensurer.reset-size11.size5,.katex .sizing.reset-size11.size5{font-size:.3617363344em}.katex .fontsize-ensurer.reset-size11.size6,.katex .sizing.reset-size11.size6{font-size:.4019292605em}.katex .fontsize-ensurer.reset-size11.size7,.katex .sizing.reset-size11.size7{font-size:.4823151125em}.katex .fontsize-ensurer.reset-size11.size8,.katex .sizing.reset-size11.size8{font-size:.578778135em}.katex .fontsize-ensurer.reset-size11.size9,.katex .sizing.reset-size11.size9{font-size:.6945337621em}.katex .fontsize-ensurer.reset-size11.size10,.katex .sizing.reset-size11.size10{font-size:.8336012862em}.katex .fontsize-ensurer.reset-size11.size11,.katex .sizing.reset-size11.size11{font-size:1em}.katex .delimsizing.size1{font-family:KaTeX_Size1}.katex .delimsizing.size2{font-family:KaTeX_Size2}.katex .delimsizing.size3{font-family:KaTeX_Size3}.katex .delimsizing.size4{font-family:KaTeX_Size4}.katex .delimsizing.mult .delim-size1>span{font-family:KaTeX_Size1}.katex .delimsizing.mult .delim-size4>span{font-family:KaTeX_Size4}.katex .nulldelimiter{display:inline-block;width:.12em}.katex .delimcenter,.katex .op-symbol{position:relative}.katex .op-symbol.small-op{font-family:KaTeX_Size1}.katex .op-symbol.large-op{font-family:KaTeX_Size2}.katex .accent>.vlist-t,.katex .op-limits>.vlist-t{text-align:center}.katex .accent .accent-body{position:relative}.katex .accent .accent-body:not(.accent-full){width:0}.katex .overlay{display:block}.katex .mtable .vertical-separator{display:inline-block;min-width:1px}.katex .mtable .arraycolsep{display:inline-block}.katex .mtable .col-align-c>.vlist-t{text-align:center}.katex .mtable .col-align-l>.vlist-t{text-align:left}.katex .mtable .col-align-r>.vlist-t{text-align:right}.katex .svg-align{text-align:left}.katex svg{fill:currentColor;stroke:currentColor;display:block;height:inherit;position:absolute;width:100%}.katex svg path{stroke:none}.katex svg{fill-rule:nonzero;fill-opacity:1;stroke-width:1;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:4;stroke-dasharray:none;stroke-dashoffset:0;stroke-opacity:1}.katex img{border-style:none;max-height:none;max-width:none;min-height:0;min-width:0}.katex .stretchy{display:block;overflow:hidden;position:relative;width:100%}.katex .stretchy:after,.katex .stretchy:before{content:""}.katex .hide-tail{overflow:hidden;position:relative;width:100%}.katex .halfarrow-left{left:0;overflow:hidden;position:absolute;width:50.2%}.katex .halfarrow-right{overflow:hidden;position:absolute;right:0;width:50.2%}.katex .brace-left{left:0;overflow:hidden;position:absolute;width:25.1%}.katex .brace-center{left:25%;overflow:hidden;position:absolute;width:50%}.katex .brace-right{overflow:hidden;position:absolute;right:0;width:25.1%}.katex .x-arrow-pad{padding:0 .5em}.katex .cd-arrow-pad{padding:0 .55556em 0 .27778em}.katex .mover,.katex .munder,.katex .x-arrow{text-align:center}.katex .boxpad{padding:0 .3em}.katex .fbox,.katex .fcolorbox{border:.04em solid;box-sizing:border-box}.katex .cancel-pad{padding:0 .2em}.katex .cancel-lap{margin-left:-.2em;margin-right:-.2em}.katex .sout{border-bottom-style:solid;border-bottom-width:.08em}.katex .angl{border-right:.049em solid;border-top:.049em solid;box-sizing:border-box;margin-right:.03889em}.katex .anglpad{padding:0 .03889em}.katex .eqn-num:before{content:"(" counter(katexEqnNo) ")";counter-increment:katexEqnNo}.katex .mml-eqn-num:before{content:"(" counter(mmlEqnNo) ")";counter-increment:mmlEqnNo}.katex .mtr-glue{width:50%}.katex .cd-vert-arrow{display:inline-block;position:relative}.katex .cd-label-left{display:inline-block;position:absolute;right:calc(50% + .3em);text-align:left}.katex .cd-label-right{display:inline-block;left:calc(50% + .3em);position:absolute;text-align:right}.katex-display{display:block;margin:1em 0;text-align:center}.katex-display>.katex{display:block;text-align:center;white-space:nowrap}.katex-display>.katex>.katex-html{display:block;position:relative}.katex-display>.katex>.katex-html>.tag{position:absolute;right:0}.katex-display.leqno>.katex>.katex-html>.tag{left:0;right:auto}.katex-display.fleqn>.katex{padding-left:2em;text-align:left}body{counter-reset:katexEqnNo mmlEqnNo}
+
+</style>
+</head>
+<body>
+  <article class="markdown-body">
+<h1 id="engineering-specification-implementation-plan" data-source-line="0" tabindex="-1">Engineering Specification &amp; Implementation Plan</h1>
+<h2 id="autonomous-meeting-bot-named-participant-identification-engine" data-source-line="1" tabindex="-1">Autonomous Meeting Bot &amp; Named Participant Identification Engine</h2>
+<p data-source-line="3" data-source-end-line="6"><strong>Document Version:</strong> 2.0  
+<strong>Target Architecture:</strong> On-Premise / Enterprise Privacy-First  
+<strong>Target Platforms:</strong> Google Meet, Microsoft Teams, Zoom  
+<strong>Date:</strong> October 2026  </p>
+<hr data-source-line="8">
+<h2 id="1-executive-summary-baseline-architecture" data-source-line="10" tabindex="-1">1. Executive Summary &amp; Baseline Architecture</h2>
+<h3 id="11-context-recent-milestones" data-source-line="12" tabindex="-1">1.1. Context &amp; Recent Milestones</h3>
+<p data-source-line="13">The platform has established a reliable, asynchronous pipeline foundation:</p>
+<ul><li data-source-line="14"><strong>Asynchronous Execution:</strong> Redis and <code>hibiken/asynq</code> decouple media upload from heavy AI inference, eliminating HTTP 504 gateway timeouts.</li><li data-source-line="15"><strong>Resilient Pipeline:</strong> Vector embedding generation is decoupled from transcript chunking, Ollama HTTP client timeouts are strictly enforced with 180s chunk durations, and worker panic/cancellation recovery prevents stuck job states.</li><li data-source-line="16"><strong>Containerization:</strong> <code>docker-compose.yml</code> unifies PostgreSQL (<code>pgvector</code>), Redis, and the Go backend.</li></ul>
+<h3 id="12-the-next-core-challenges" data-source-line="18" tabindex="-1">1.2. The Next Core Challenges</h3>
+<ol><li data-source-line="19"><strong>Manual Screen Capture vs. Autonomous Bot:</strong> The application currently requires a human user to start recording, select a browser tab via <code>getDisplayMedia</code>, and remember to enable &quot;Share audio&quot;. If the user mutes their tab, changes tabs, or disconnects, the recording breaks.</li><li data-source-line="20"><strong>Anonymous Speakers (<code>Speaker 00</code>, <code>Speaker 1</code>):</strong> Capture receives a <strong>single composite mono/stereo audio mix</strong>. Acoustic clustering (Pyannote) groups similar vocal tracts together, but cannot map clusters to real human names without platform signals or voiceprints.</li></ol>
+<hr data-source-line="22">
+<h2 id="2-target-architecture-overview" data-source-line="24" tabindex="-1">2. Target Architecture Overview</h2>
+<figure class="diagram-block" data-source-line="26" data-source-end-line="68"><figcaption><span class="code-language">Mermaid</span><span class="code-actions"><button type="button" class="copy-code" data-copy-label="Copy code" data-copied-label="Copied" data-hover-tooltip="Copy code" aria-label="Copy code">Copy code</button><button type="button" class="code-color-toggle" data-block-tone="auto" data-tone-label="Block colors" data-tone-auto-label="Auto" data-tone-light-label="Light" data-tone-dark-label="Dark" data-hover-tooltip="Block colors" aria-label="Block colors">Auto</button></span></figcaption><template class="code-copy-source">flowchart TD
+    subgraph Ingress [&quot;1. Meeting Trigger &amp; Scheduling&quot;]
+        Calendar[&quot;Calendar Ingestion&lt;br/&gt;(Google Calendar / MS 365)&quot;]
+        AdHoc[&quot;Manual Ingress&lt;br/&gt;(Paste Meet/Teams/Zoom URL)&quot;]
+    end
+
+    subgraph BotOrchestrator [&quot;2. Meeting Bot Microservice (meeting-bot)&quot;]
+        Manager[&quot;Bot Manager (Go API Gateway)&quot;]
+        Headless[&quot;Headless Chromium Container&lt;br/&gt;(Puppeteer / Playwright + PulseAudio)&quot;]
+        DomWatcher[&quot;DOM &amp; Active-Speaker Observer&lt;br/&gt;(Roster Names + Avatar Border Events)&quot;]
+        AudioSink[&quot;Virtual Audio Sink (snd-aloop / ALSA)&lt;br/&gt;(Raw 16kHz PCM Stream)&quot;]
+    end
+
+    subgraph WorkerPipeline [&quot;3. Processing &amp; Identity Resolution (Asynq Workers)&quot;]
+        Whisper[&quot;Faster-Whisper / whisper.cpp&lt;br/&gt;(Timestamped Audio Transcription)&quot;]
+        Diarize[&quot;Pyannote Diarization&lt;br/&gt;(Acoustic Turn Boundaries)&quot;]
+        IdentityEngine[&quot;Identity Resolution Engine&lt;br/&gt;• DOM Event Alignment&lt;br/&gt;• Voiceprint Matching (pgvector)&lt;br/&gt;• Calendar RSVP Correlation&quot;]
+        SecretaryAI[&quot;Secretary AI (Ollama / Llama 3.1)&lt;br/&gt;• Attendees &amp; Apologies&lt;br/&gt;• Formal Minutes &amp; Action Items&quot;]
+    end
+
+    subgraph Storage [&quot;4. Persistence &amp; Output&quot;]
+        DB[(PostgreSQL 18 + pgvector)]
+        UI[&quot;Web / Desktop Dashboard&quot;]
+    end
+
+    Calendar --&gt; Manager
+    AdHoc --&gt; Manager
+    Manager --&gt; Headless
+    Headless --&gt; DomWatcher
+    Headless --&gt; AudioSink
+    DomWatcher -- &quot;JSON Events: {timestamp, speaker_name}&quot; --&gt; Manager
+    AudioSink -- &quot;Audio Stream&quot; --&gt; Manager
+    Manager --&gt; DB
+    Manager --&gt; Whisper
+    Manager --&gt; Diarize
+    Whisper --&gt; IdentityEngine
+    Diarize --&gt; IdentityEngine
+    DomWatcher --&gt; IdentityEngine
+    IdentityEngine --&gt; SecretaryAI
+    SecretaryAI --&gt; DB
+    DB --&gt; UI</template><pre class="mermaid">flowchart TD
+    subgraph Ingress [&quot;1. Meeting Trigger &amp; Scheduling&quot;]
+        Calendar[&quot;Calendar Ingestion&lt;br/&gt;(Google Calendar / MS 365)&quot;]
+        AdHoc[&quot;Manual Ingress&lt;br/&gt;(Paste Meet/Teams/Zoom URL)&quot;]
+    end
+
+    subgraph BotOrchestrator [&quot;2. Meeting Bot Microservice (meeting-bot)&quot;]
+        Manager[&quot;Bot Manager (Go API Gateway)&quot;]
+        Headless[&quot;Headless Chromium Container&lt;br/&gt;(Puppeteer / Playwright + PulseAudio)&quot;]
+        DomWatcher[&quot;DOM &amp; Active-Speaker Observer&lt;br/&gt;(Roster Names + Avatar Border Events)&quot;]
+        AudioSink[&quot;Virtual Audio Sink (snd-aloop / ALSA)&lt;br/&gt;(Raw 16kHz PCM Stream)&quot;]
+    end
+
+    subgraph WorkerPipeline [&quot;3. Processing &amp; Identity Resolution (Asynq Workers)&quot;]
+        Whisper[&quot;Faster-Whisper / whisper.cpp&lt;br/&gt;(Timestamped Audio Transcription)&quot;]
+        Diarize[&quot;Pyannote Diarization&lt;br/&gt;(Acoustic Turn Boundaries)&quot;]
+        IdentityEngine[&quot;Identity Resolution Engine&lt;br/&gt;• DOM Event Alignment&lt;br/&gt;• Voiceprint Matching (pgvector)&lt;br/&gt;• Calendar RSVP Correlation&quot;]
+        SecretaryAI[&quot;Secretary AI (Ollama / Llama 3.1)&lt;br/&gt;• Attendees &amp; Apologies&lt;br/&gt;• Formal Minutes &amp; Action Items&quot;]
+    end
+
+    subgraph Storage [&quot;4. Persistence &amp; Output&quot;]
+        DB[(PostgreSQL 18 + pgvector)]
+        UI[&quot;Web / Desktop Dashboard&quot;]
+    end
+
+    Calendar --&gt; Manager
+    AdHoc --&gt; Manager
+    Manager --&gt; Headless
+    Headless --&gt; DomWatcher
+    Headless --&gt; AudioSink
+    DomWatcher -- &quot;JSON Events: {timestamp, speaker_name}&quot; --&gt; Manager
+    AudioSink -- &quot;Audio Stream&quot; --&gt; Manager
+    Manager --&gt; DB
+    Manager --&gt; Whisper
+    Manager --&gt; Diarize
+    Whisper --&gt; IdentityEngine
+    Diarize --&gt; IdentityEngine
+    DomWatcher --&gt; IdentityEngine
+    IdentityEngine --&gt; SecretaryAI
+    SecretaryAI --&gt; DB
+    DB --&gt; UI</pre></figure>
+<hr data-source-line="70">
+<h2 id="3-pillar-1-autonomous-meeting-bot-platform-ingress" data-source-line="72" tabindex="-1">3. Pillar 1: Autonomous Meeting Bot (Platform Ingress)</h2>
+<p data-source-line="74">Instead of relying on browser screen-sharing audio, a dedicated <strong>headless bot container</strong> joins the call as a legitimate participant, captures audio at the system level, tracks who is speaking via the meeting UI, and posts recordings to the backend.</p>
+<h3 id="31-architectural-selection-headless-chromium-vs-cloud-apis" data-source-line="76" tabindex="-1">3.1. Architectural Selection: Headless Chromium vs. Cloud APIs</h3>
+<table data-source-line="78" data-source-end-line="84"><thead><tr><th style="text-align: left">Feature</th><th style="text-align: left">Option A: Native Cloud APIs (Zoom/Teams SDK)</th><th style="text-align: left">Option B: Headless Chromium Bot (Selected)</th></tr></thead><tbody><tr><td style="text-align: left"><strong>Google Meet Support</strong></td><td style="text-align: left">❌ No direct server-side audio capture API</td><td style="text-align: left">✅ Works natively via browser DOM</td></tr><tr><td style="text-align: left"><strong>Privacy / On-Premise</strong></td><td style="text-align: left">⚠️ Requires enterprise tenant app approvals</td><td style="text-align: left">✅ 100% self-hosted inside customer perimeter</td></tr><tr><td style="text-align: left"><strong>Cost</strong></td><td style="text-align: left">High (per-minute vendor fees, e.g. Recall.ai)</td><td style="text-align: left">Zero marginal cost; runs in Docker</td></tr><tr><td style="text-align: left"><strong>Active Speaker Signals</strong></td><td style="text-align: left">Metadata events via platform webhook</td><td style="text-align: left">Intercepts DOM highlighting &amp; WebRTC stats</td></tr><tr><td style="text-align: left"><strong>Maintenance</strong></td><td style="text-align: left">Medium (API versioning)</td><td style="text-align: left">Medium (DOM selector monitoring)</td></tr></tbody></table>
+<h3 id="32-bot-container-design-meeting-bot" data-source-line="86" tabindex="-1">3.2. Bot Container Design (<code>meeting-bot</code>)</h3>
+<figure class="diagram-block" data-source-line="88" data-source-end-line="112"><figcaption><span class="code-language">Mermaid</span><span class="code-actions"><button type="button" class="copy-code" data-copy-label="Copy code" data-copied-label="Copied" data-hover-tooltip="Copy code" aria-label="Copy code">Copy code</button><button type="button" class="code-color-toggle" data-block-tone="auto" data-tone-label="Block colors" data-tone-auto-label="Auto" data-tone-light-label="Light" data-tone-dark-label="Dark" data-hover-tooltip="Block colors" aria-label="Block colors">Auto</button></span></figcaption><template class="code-copy-source">sequenceDiagram
+    autonumber
+    actor User as User / Calendar
+    participant GoAPI as Go Core API
+    participant Bot as Bot Microservice (Chromium)
+    participant Meet as Google Meet / Teams / Zoom
+    participant Worker as Asynq Worker Pipeline
+
+    User-&gt;&gt;GoAPI: POST /api/v1/meetings/join { url, platform }
+    GoAPI-&gt;&gt;Bot: Spawn Bot Session (Target URL)
+    Bot-&gt;&gt;Meet: Join Call (Name: &quot;AI Note Taker&quot;)
+    Note over Bot,Meet: Bypasses audio/video permissions; virtual mic muted
+    Meet--&gt;&gt;Bot: Admitted to Room
+    
+    loop During Meeting
+        Bot-&gt;&gt;Bot: Capture mixed tab audio to PulseAudio sink
+        Meet-&gt;&gt;Bot: Speaker speaking (DOM active highlight)
+        Bot-&gt;&gt;GoAPI: Stream event { timestamp_ms: 12450, speaker_name: &quot;John Doe&quot; }
+    end
+
+    Meet--&gt;&gt;Bot: Call Ended / Host kicks / Last participant left
+    Bot-&gt;&gt;GoAPI: Finalize audio stream + speaker events JSON
+    GoAPI-&gt;&gt;Worker: Enqueue &quot;meeting:process&quot; with DOM Speaker Timeline</template><pre class="mermaid">sequenceDiagram
+    autonumber
+    actor User as User / Calendar
+    participant GoAPI as Go Core API
+    participant Bot as Bot Microservice (Chromium)
+    participant Meet as Google Meet / Teams / Zoom
+    participant Worker as Asynq Worker Pipeline
+
+    User-&gt;&gt;GoAPI: POST /api/v1/meetings/join { url, platform }
+    GoAPI-&gt;&gt;Bot: Spawn Bot Session (Target URL)
+    Bot-&gt;&gt;Meet: Join Call (Name: &quot;AI Note Taker&quot;)
+    Note over Bot,Meet: Bypasses audio/video permissions; virtual mic muted
+    Meet--&gt;&gt;Bot: Admitted to Room
+    
+    loop During Meeting
+        Bot-&gt;&gt;Bot: Capture mixed tab audio to PulseAudio sink
+        Meet-&gt;&gt;Bot: Speaker speaking (DOM active highlight)
+        Bot-&gt;&gt;GoAPI: Stream event { timestamp_ms: 12450, speaker_name: &quot;John Doe&quot; }
+    end
+
+    Meet--&gt;&gt;Bot: Call Ended / Host kicks / Last participant left
+    Bot-&gt;&gt;GoAPI: Finalize audio stream + speaker events JSON
+    GoAPI-&gt;&gt;Worker: Enqueue &quot;meeting:process&quot; with DOM Speaker Timeline</pre></figure>
+<h3 id="33-platform-adapters" data-source-line="114" tabindex="-1">3.3. Platform Adapters</h3>
+<ol><li data-source-line="116"><strong>Google Meet (<code>meet.google.com/*</code>):</strong><ul><li data-source-line="117"><strong>Authentication:</strong> Bot joins as guest with pre-configured display name (e.g., <code>Techyz AI Secretary</code>).</li><li data-source-line="118"><strong>DOM Selectors:</strong><ul><li data-source-line="119">Active speaker indicator: <code>div[data-visualcompletion=&quot;ignore-dynamic&quot;][data-self-name]</code> and <code>div[data-requested-participant-id]</code>.</li><li data-source-line="120">Participant roster: Inspects aria labels on avatar tiles (<code>div[data-participant-id]</code>).</li></ul></li><li data-source-line="121"><strong>Leave Trigger:</strong> Observes count of active call tiles; leaves when participant count drops to 1.</li></ul></li><li data-source-line="122"><strong>Microsoft Teams (<code>teams.microsoft.com/*</code>):</strong><ul><li data-source-line="123">Joins via web client (<code>/v2/</code> web interface).</li><li data-source-line="124">Detects active speaker via <code>.ui-chat__item</code> and <code>[data-tid=&quot;active-speaker-avatar&quot;]</code>.</li></ul></li><li data-source-line="125"><strong>Zoom (<code>zoom.us/wc/*</code>):</strong><ul><li data-source-line="126">Joins via Zoom Web Client (<code>/wc/join/{meeting-id}</code>).</li><li data-source-line="127">Avoids native app downloads; reads attendee name list from <code>.speaker-bar</code> and canvas overlays.</li></ul></li></ol>
+<hr data-source-line="129">
+<h2 id="4-pillar-2-named-participant-identification-engine" data-source-line="131" tabindex="-1">4. Pillar 2: Named Participant Identification Engine</h2>
+<h3 id="41-the-three-layer-identification-matrix" data-source-line="133" tabindex="-1">4.1. The Three-Layer Identification Matrix</h3>
+<p data-source-line="135">Acoustic diarization alone produces generic labels (<code>SPEAKER_00</code>, <code>SPEAKER_01</code>). We resolve identities by stacking three independent confidence signals:</p>
+<figure class="diagram-block" data-source-line="137" data-source-end-line="148"><figcaption><span class="code-language">Mermaid</span><span class="code-actions"><button type="button" class="copy-code" data-copy-label="Copy code" data-copied-label="Copied" data-hover-tooltip="Copy code" aria-label="Copy code">Copy code</button><button type="button" class="code-color-toggle" data-block-tone="auto" data-tone-label="Block colors" data-tone-auto-label="Auto" data-tone-light-label="Light" data-tone-dark-label="Dark" data-hover-tooltip="Block colors" aria-label="Block colors">Auto</button></span></figcaption><template class="code-copy-source">flowchart TD
+    Cluster[&quot;Acoustic Cluster (Turn 04: 02:15 - 02:45)&quot;]
+    
+    S1[&quot;Signal 1: DOM Active Speaker Stream&lt;br/&gt;Bot captured: 'John Doe' active from 02:14 to 02:46&lt;br/&gt;&lt;b&gt;Confidence: 95%&lt;/b&gt;&quot;]
+    S2[&quot;Signal 2: Voiceprint Cosine Similarity&lt;br/&gt;pgvector cosine distance to John Doe profile &lt; 0.15&lt;br/&gt;&lt;b&gt;Confidence: 90%&lt;/b&gt;&quot;]
+    S3[&quot;Signal 3: Calendar &amp; Transcript Context&lt;br/&gt;John Doe is on invitee list; Transcript: 'Hi, John here...'&lt;br/&gt;&lt;b&gt;Confidence: 80%&lt;/b&gt;&quot;]
+
+    Cluster --&gt; S1 &amp; S2 &amp; S3
+    S1 &amp; S2 &amp; S3 --&gt; Arbiter[&quot;Resolution Arbiter&lt;br/&gt;Threshold &gt;= 0.85&quot;]
+    Arbiter --&gt; Result[&quot;Resolved Speaker:&lt;br/&gt;&lt;b&gt;John Doe&lt;/b&gt;&quot;]</template><pre class="mermaid">flowchart TD
+    Cluster[&quot;Acoustic Cluster (Turn 04: 02:15 - 02:45)&quot;]
+    
+    S1[&quot;Signal 1: DOM Active Speaker Stream&lt;br/&gt;Bot captured: 'John Doe' active from 02:14 to 02:46&lt;br/&gt;&lt;b&gt;Confidence: 95%&lt;/b&gt;&quot;]
+    S2[&quot;Signal 2: Voiceprint Cosine Similarity&lt;br/&gt;pgvector cosine distance to John Doe profile &lt; 0.15&lt;br/&gt;&lt;b&gt;Confidence: 90%&lt;/b&gt;&quot;]
+    S3[&quot;Signal 3: Calendar &amp; Transcript Context&lt;br/&gt;John Doe is on invitee list; Transcript: 'Hi, John here...'&lt;br/&gt;&lt;b&gt;Confidence: 80%&lt;/b&gt;&quot;]
+
+    Cluster --&gt; S1 &amp; S2 &amp; S3
+    S1 &amp; S2 &amp; S3 --&gt; Arbiter[&quot;Resolution Arbiter&lt;br/&gt;Threshold &gt;= 0.85&quot;]
+    Arbiter --&gt; Result[&quot;Resolved Speaker:&lt;br/&gt;&lt;b&gt;John Doe&lt;/b&gt;&quot;]</pre></figure>
+<h3 id="42-strategy-details" data-source-line="150" tabindex="-1">4.2. Strategy Details</h3>
+<h4 id="strategy-a-real-time-dom-event-correlation-deterministic" data-source-line="152" tabindex="-1">Strategy A: Real-Time DOM Event Correlation (Deterministic)</h4>
+<p data-source-line="153">When the bot is present in the call, it injects a lightweight <code>MutationObserver</code> script:</p>
+<figure class="code-block" data-source-line="154" data-source-end-line="167"><figcaption><span class="code-language">javascript</span><span class="code-actions"><button type="button" class="copy-code" data-copy-label="Copy code" data-copied-label="Copied" data-hover-tooltip="Copy code" aria-label="Copy code">Copy code</button><button type="button" class="code-color-toggle" data-block-tone="auto" data-tone-label="Block colors" data-tone-auto-label="Auto" data-tone-light-label="Light" data-tone-dark-label="Dark" data-hover-tooltip="Block colors" aria-label="Block colors">Auto</button></span></figcaption><pre><code class="shiki shiki-themes light-plus dark-plus language-js"><span class="line">// Injected into Chromium call page</span>
+<span class="line">const observer = new MutationObserver((mutations) =&gt; {</span>
+<span class="line">    // Detect speaking outline ring in Meet/Teams</span>
+<span class="line">    document.querySelectorAll('[data-participant-id]').forEach(tile =&gt; {</span>
+<span class="line">        if (tile.classList.contains('active-speaker-ring')) {</span>
+<span class="line">            window.emitSpeakerEvent({</span>
+<span class="line">                timestamp: Date.now(),</span>
+<span class="line">                name: tile.getAttribute('data-self-name') || tile.innerText.trim()</span>
+<span class="line">            });</span>
+<span class="line">        }</span>
+<span class="line">    });</span>
+<span class="line">});</span></code></pre></figure>
+<p data-source-line="168">The Go server aligns these intervals with Pyannote's acoustic turn boundaries using time-overlap intersection over union (IoU).</p>
+<h4 id="strategy-b-persistent-acoustic-voiceprints-pgvector" data-source-line="170" tabindex="-1">Strategy B: Persistent Acoustic Voiceprints (<code>pgvector</code>)</h4>
+<p data-source-line="171">For recurring team members, the system remembers voices across meetings:</p>
+<ul><li data-source-line="172">Extract 512-dimensional d-vectors using Pyannote <code>Embedding</code> or SpeechBrain.</li><li data-source-line="173">When an identity is confirmed (via DOM match or user edit), calculate and persist the vector centroid.</li><li data-source-line="174">On subsequent meetings where DOM signals are absent (e.g. ad-hoc audio uploads), perform a fast HNSW cosine search: $<span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mtext>Similarity</mtext><mo stretchy="false">(</mo><mi>u</mi><mo separator="true">,</mo><mi>v</mi><mo stretchy="false">)</mo><mo>=</mo><mn>1</mn><mo>−</mo><mfrac><mrow><mi>u</mi><mo>⋅</mo><mi>v</mi></mrow><mrow><mi mathvariant="normal">∥</mi><mi>u</mi><msub><mi mathvariant="normal">∥</mi><mn>2</mn></msub><mi mathvariant="normal">∥</mi><mi>v</mi><msub><mi mathvariant="normal">∥</mi><mn>2</mn></msub></mrow></mfrac><mo>&gt;</mo><mn>0.82</mn></mrow><annotation encoding="application/x-tex">\text{Similarity}(u, v) = 1 - \frac{u \cdot v}{\|u\|_2 \|v\|_2} &gt; 0.82</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord text"><span class="mord">Similarity</span></span><span class="mopen">(</span><span class="mord mathnormal">u</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal" style="margin-right:0.0359em;">v</span><span class="mclose">)</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.7278em;vertical-align:-0.0833em;"></span><span class="mord">1</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">−</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1.2251em;vertical-align:-0.52em;"></span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.7051em;"><span style="top:-2.655em;"><span class="pstrut" style="height:3em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight">∥</span><span class="mord mathnormal mtight">u</span><span class="mord mtight"><span class="mord mtight">∥</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3173em;"><span style="top:-2.357em;margin-left:0em;margin-right:0.0714em;"><span class="pstrut" style="height:2.5em;"></span><span class="sizing reset-size3 size1 mtight"><span class="mord mtight">2</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.143em;"><span></span></span></span></span></span></span><span class="mord mtight">∥</span><span class="mord mathnormal mtight" style="margin-right:0.0359em;">v</span><span class="mord mtight"><span class="mord mtight">∥</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3173em;"><span style="top:-2.357em;margin-left:0em;margin-right:0.0714em;"><span class="pstrut" style="height:2.5em;"></span><span class="sizing reset-size3 size1 mtight"><span class="mord mtight">2</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.143em;"><span></span></span></span></span></span></span></span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.394em;"><span class="pstrut" style="height:3em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">u</span><span class="mbin mtight">⋅</span><span class="mord mathnormal mtight" style="margin-right:0.0359em;">v</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.52em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">&gt;</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">0.82</span></span></span></span>$</li></ul>
+<h4 id="strategy-c-calendar-llm-conversational-inference" data-source-line="177" tabindex="-1">Strategy C: Calendar &amp; LLM Conversational Inference</h4>
+<ul><li data-source-line="178">Pull calendar attendees for the meeting slot.</li><li data-source-line="179">If Pyannote finds 3 distinct speakers and the calendar invite had 3 attendees (Alice, Bob, Charlie), constrain the candidate pool to those 3 individuals.</li><li data-source-line="180">Use Ollama to parse conversational disambiguation clues:<ul><li data-source-line="181"><em>&quot;Thanks Bob, I'll take that over.&quot;</em> <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo>→</mo></mrow><annotation encoding="application/x-tex">\to</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.3669em;"></span><span class="mrel">→</span></span></span></span> Next speaker is likely not Bob.</li><li data-source-line="182"><em>&quot;This is Charlie from DevOps...&quot;</em> <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo>→</mo></mrow><annotation encoding="application/x-tex">\to</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.3669em;"></span><span class="mrel">→</span></span></span></span> Maps current speaker cluster to Charlie.</li></ul></li></ul>
+<hr data-source-line="184">
+<h2 id="5-pillar-3-secretary-ai-formal-meeting-minutes" data-source-line="186" tabindex="-1">5. Pillar 3: Secretary AI (Formal Meeting Minutes)</h2>
+<p data-source-line="188">Recaps are insufficient for enterprise auditability. The Secretary AI extracts structured corporate minutes adhering to formal governance standards.</p>
+<h3 id="51-target-corporate-schema" data-source-line="190" tabindex="-1">5.1. Target Corporate Schema</h3>
+<figure class="code-block" data-source-line="192" data-source-end-line="231"><figcaption><span class="code-language">json</span><span class="code-actions"><button type="button" class="copy-code" data-copy-label="Copy code" data-copied-label="Copied" data-hover-tooltip="Copy code" aria-label="Copy code">Copy code</button><button type="button" class="code-color-toggle" data-block-tone="auto" data-tone-label="Block colors" data-tone-auto-label="Auto" data-tone-light-label="Light" data-tone-dark-label="Dark" data-hover-tooltip="Block colors" aria-label="Block colors">Auto</button></span></figcaption><pre><code class="shiki shiki-themes light-plus dark-plus language-json"><span class="line">{</span>
+<span class="line">  &quot;meeting_minutes&quot;: {</span>
+<span class="line">    &quot;title&quot;: &quot;Weekly Infrastructure &amp; Architecture Sync&quot;,</span>
+<span class="line">    &quot;date&quot;: &quot;2026-10-05T13:00:00Z&quot;,</span>
+<span class="line">    &quot;duration_minutes&quot;: 42,</span>
+<span class="line">    &quot;attendance&quot;: {</span>
+<span class="line">      &quot;attendees&quot;: [</span>
+<span class="line">        { &quot;name&quot;: &quot;John Doe&quot;, &quot;email&quot;: &quot;johndoe@techyz.com&quot;, &quot;role&quot;: &quot;Host&quot; },</span>
+<span class="line">        { &quot;name&quot;: &quot;Mary Johnson&quot;, &quot;email&quot;: &quot;mary@techyz.com&quot;, &quot;role&quot;: &quot;Participant&quot; }</span>
+<span class="line">      ],</span>
+<span class="line">      &quot;apologies&quot;: [</span>
+<span class="line">        { &quot;name&quot;: &quot;Sarah Connor&quot;, &quot;email&quot;: &quot;sarah@techyz.com&quot;, &quot;reason&quot;: &quot;Absent from call&quot; }</span>
+<span class="line">      ]</span>
+<span class="line">    },</span>
+<span class="line">    &quot;agenda_items&quot;: [</span>
+<span class="line">      {</span>
+<span class="line">        &quot;topic&quot;: &quot;Migration to Local LLM Infrastructure&quot;,</span>
+<span class="line">        &quot;discussion_summary&quot;: &quot;Evaluated Ollama vs Cloud APIs. Addressed data privacy and latency.&quot;,</span>
+<span class="line">        &quot;key_contributions&quot;: [</span>
+<span class="line">          { &quot;speaker&quot;: &quot;Mary Johnson&quot;, &quot;point&quot;: &quot;Benchmarked Llama 3.1 8B on-premise; 42 tok/sec is sufficient.&quot; },</span>
+<span class="line">          { &quot;speaker&quot;: &quot;John Doe&quot;, &quot;point&quot;: &quot;Emphasized that enterprise clients require Zero Data Retention.&quot; }</span>
+<span class="line">        ],</span>
+<span class="line">        &quot;decisions_made&quot;: [</span>
+<span class="line">          &quot;Approved decommissioning external cloud API fallbacks for enterprise tier accounts.&quot;</span>
+<span class="line">        ]</span>
+<span class="line">      }</span>
+<span class="line">    ],</span>
+<span class="line">    &quot;action_items&quot;: [</span>
+<span class="line">      {</span>
+<span class="line">        &quot;task&quot;: &quot;Deploy Ollama cluster to on-premise Kubernetes with vLLM backend&quot;,</span>
+<span class="line">        &quot;assignee&quot;: &quot;Mary Johnson&quot;,</span>
+<span class="line">        &quot;deadline&quot;: &quot;2026-10-19&quot;,</span>
+<span class="line">        &quot;priority&quot;: &quot;HIGH&quot;,</span>
+<span class="line">        &quot;status&quot;: &quot;OPEN&quot;</span>
+<span class="line">      }</span>
+<span class="line">    ]</span>
+<span class="line">  }</span>
+<span class="line">}</span></code></pre></figure>
+<hr data-source-line="233">
+<h2 id="6-database-schema-migrations" data-source-line="235" tabindex="-1">6. Database Schema Migrations</h2>
+<h3 id="migration-000008meetingbotandvoiceprintsupsql" data-source-line="237" tabindex="-1">Migration <code>000008_meeting_bot_and_voiceprints.up.sql</code></h3>
+<figure class="code-block" data-source-line="239" data-source-end-line="294"><figcaption><span class="code-language">sql</span><span class="code-actions"><button type="button" class="copy-code" data-copy-label="Copy code" data-copied-label="Copied" data-hover-tooltip="Copy code" aria-label="Copy code">Copy code</button><button type="button" class="code-color-toggle" data-block-tone="auto" data-tone-label="Block colors" data-tone-auto-label="Auto" data-tone-light-label="Light" data-tone-dark-label="Dark" data-hover-tooltip="Block colors" aria-label="Block colors">Auto</button></span></figcaption><pre><code class="shiki shiki-themes light-plus dark-plus language-sql"><span class="line">-- Bot session tracking</span>
+<span class="line">CREATE TABLE meeting_bots (</span>
+<span class="line">    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),</span>
+<span class="line">    meeting_id UUID NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,</span>
+<span class="line">    platform VARCHAR(50) NOT NULL, -- 'google_meet', 'ms_teams', 'zoom'</span>
+<span class="line">    meeting_url TEXT NOT NULL,</span>
+<span class="line">    bot_status VARCHAR(50) NOT NULL DEFAULT 'INITIALIZING', -- 'JOINING', 'RECORDING', 'LEFT', 'FAILED'</span>
+<span class="line">    joined_at TIMESTAMPTZ,</span>
+<span class="line">    left_at TIMESTAMPTZ,</span>
+<span class="line">    error_log TEXT,</span>
+<span class="line">    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()</span>
+<span class="line">);</span>
+<span class="line"></span>
+<span class="line">CREATE INDEX idx_meeting_bots_meeting ON meeting_bots(meeting_id);</span>
+<span class="line"></span>
+<span class="line">-- Raw DOM speaker timeline events captured by bot</span>
+<span class="line">CREATE TABLE bot_speaker_events (</span>
+<span class="line">    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),</span>
+<span class="line">    meeting_id UUID NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,</span>
+<span class="line">    speaker_name VARCHAR(255) NOT NULL,</span>
+<span class="line">    timestamp_ms BIGINT NOT NULL,</span>
+<span class="line">    confidence DOUBLE PRECISION DEFAULT 1.0,</span>
+<span class="line">    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()</span>
+<span class="line">);</span>
+<span class="line"></span>
+<span class="line">CREATE INDEX idx_bot_speaker_events_meeting ON bot_speaker_events(meeting_id, timestamp_ms);</span>
+<span class="line"></span>
+<span class="line">-- Persistent voiceprint biometric profiles (pgvector)</span>
+<span class="line">CREATE TABLE speaker_profiles (</span>
+<span class="line">    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),</span>
+<span class="line">    organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,</span>
+<span class="line">    display_name VARCHAR(255) NOT NULL,</span>
+<span class="line">    email VARCHAR(255),</span>
+<span class="line">    voice_embedding vector(512) NOT NULL,</span>
+<span class="line">    samples_trained INT NOT NULL DEFAULT 1,</span>
+<span class="line">    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),</span>
+<span class="line">    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()</span>
+<span class="line">);</span>
+<span class="line"></span>
+<span class="line">CREATE INDEX idx_speaker_profiles_vector ON speaker_profiles </span>
+<span class="line">USING hnsw (voice_embedding vector_cosine_ops);</span>
+<span class="line"></span>
+<span class="line">-- Formal meeting minutes relations</span>
+<span class="line">CREATE TABLE meeting_attendees (</span>
+<span class="line">    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),</span>
+<span class="line">    meeting_id UUID NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,</span>
+<span class="line">    name VARCHAR(255) NOT NULL,</span>
+<span class="line">    email VARCHAR(255),</span>
+<span class="line">    is_present BOOLEAN NOT NULL DEFAULT TRUE,</span>
+<span class="line">    is_apology BOOLEAN NOT NULL DEFAULT FALSE,</span>
+<span class="line">    speaking_time_seconds DOUBLE PRECISION DEFAULT 0.0</span>
+<span class="line">);</span>
+<span class="line"></span>
+<span class="line">CREATE INDEX idx_meeting_attendees ON meeting_attendees(meeting_id);</span></code></pre></figure>
+<hr data-source-line="296">
+<h2 id="7-phased-implementation-roadmap" data-source-line="298" tabindex="-1">7. Phased Implementation Roadmap</h2>
+<figure class="diagram-block" data-source-line="300" data-source-end-line="316"><figcaption><span class="code-language">Mermaid</span><span class="code-actions"><button type="button" class="copy-code" data-copy-label="Copy code" data-copied-label="Copied" data-hover-tooltip="Copy code" aria-label="Copy code">Copy code</button><button type="button" class="code-color-toggle" data-block-tone="auto" data-tone-label="Block colors" data-tone-auto-label="Auto" data-tone-light-label="Light" data-tone-dark-label="Dark" data-hover-tooltip="Block colors" aria-label="Block colors">Auto</button></span></figcaption><template class="code-copy-source">gantt
+    title Meeting Bot &amp; Participant Identity Implementation
+    dateFormat  YYYY-MM-DD
+    section Sprint 1: Bot Foundation
+    Dockerized Bot Container (Puppeteer/ALSA) :s1_1, 2026-10-06, 7d
+    Go Bot Dispatcher &amp; API Contracts         :s1_2, after s1_1, 5d
+    section Sprint 2: Platform Adapters
+    Google Meet Adapter &amp; DOM Observer        :s2_1, after s1_2, 6d
+    Microsoft Teams &amp; Zoom Web Adapters       :s2_2, after s2_1, 8d
+    section Sprint 3: Identity Engine
+    DOM-to-Audio Turn Alignment Engine        :s3_1, after s2_2, 6d
+    Voiceprint Enrollment &amp; pgvector Matching :s3_2, after s3_1, 7d
+    section Sprint 4: Secretary AI &amp; UI
+    Formal Corporate Minutes Prompt Pipeline  :s4_1, after s3_2, 5d
+    Dashboard UI: Live Bot Status &amp; Attendee Map:s4_2, after s4_1, 6d</template><pre class="mermaid">gantt
+    title Meeting Bot &amp; Participant Identity Implementation
+    dateFormat  YYYY-MM-DD
+    section Sprint 1: Bot Foundation
+    Dockerized Bot Container (Puppeteer/ALSA) :s1_1, 2026-10-06, 7d
+    Go Bot Dispatcher &amp; API Contracts         :s1_2, after s1_1, 5d
+    section Sprint 2: Platform Adapters
+    Google Meet Adapter &amp; DOM Observer        :s2_1, after s1_2, 6d
+    Microsoft Teams &amp; Zoom Web Adapters       :s2_2, after s2_1, 8d
+    section Sprint 3: Identity Engine
+    DOM-to-Audio Turn Alignment Engine        :s3_1, after s2_2, 6d
+    Voiceprint Enrollment &amp; pgvector Matching :s3_2, after s3_1, 7d
+    section Sprint 4: Secretary AI &amp; UI
+    Formal Corporate Minutes Prompt Pipeline  :s4_1, after s3_2, 5d
+    Dashboard UI: Live Bot Status &amp; Attendee Map:s4_2, after s4_1, 6d</pre></figure>
+<h3 id="sprint-1-headless-bot-runner-audio-sink-weeks-12" data-source-line="318" tabindex="-1">Sprint 1: Headless Bot Runner &amp; Audio Sink (Weeks 1–2)</h3>
+<ul><li data-source-line="319"><strong>Goal:</strong> Deploy a standalone Docker container (<code>meeting-bot</code>) running headless Chromium with a virtual audio loopback device (<code>snd-aloop</code> / PulseAudio).</li><li data-source-line="320"><strong>Deliverables:</strong><ul><li data-source-line="321"><code>docker/bot/Dockerfile</code> containing Chromium, Node.js/Puppeteer, and PulseAudio.</li><li data-source-line="322">Go endpoint: <code>POST /api/v1/meetings/join</code> accepting <code>{ url: &quot;https://meet.google.com/xyz-abcd-efg&quot; }</code>.</li><li data-source-line="323">Captures call audio into an uncompressed 16kHz WAV file without human intervention.</li></ul></li><li data-source-line="324"><strong>Definition of Done:</strong> Pushing a Meet URL causes a container to join, record audio for 5 minutes, leave, and save the audio file to <code>/app/recordings</code>.</li></ul>
+<h3 id="sprint-2-platform-adapters-live-speaker-sniffer-weeks-34" data-source-line="326" tabindex="-1">Sprint 2: Platform Adapters &amp; Live Speaker Sniffer (Weeks 3–4)</h3>
+<ul><li data-source-line="327"><strong>Goal:</strong> Extract real-time speaker metadata directly from the call UI for Google Meet, MS Teams, and Zoom.</li><li data-source-line="328"><strong>Deliverables:</strong><ul><li data-source-line="329">Puppeteer adapters handling lobby admission, camera/mic mute toggles, and screen prompts.</li><li data-source-line="330">Active-speaker observer emitting <code>{ timestamp_ms, speaker_name }</code> streams to the Go backend.</li><li data-source-line="331">Meeting termination detection (host ends call or participant count drops to 1).</li></ul></li><li data-source-line="332"><strong>Definition of Done:</strong> When Alice speaks in Google Meet, the bot captures audio and records an active-speaker DOM marker for Alice matching the exact timestamp.</li></ul>
+<h3 id="sprint-3-identity-resolution-voiceprint-embeddings-weeks-56" data-source-line="334" tabindex="-1">Sprint 3: Identity Resolution &amp; Voiceprint Embeddings (Weeks 5–6)</h3>
+<ul><li data-source-line="335"><strong>Goal:</strong> Replace <code>Speaker 00</code> / <code>Speaker 1</code> with verified participant names across the pipeline.</li><li data-source-line="336"><strong>Deliverables:</strong><ul><li data-source-line="337">Turn alignment algorithm mapping DOM active-speaker events to Pyannote acoustic turns.</li><li data-source-line="338">512-dimension voiceprint embedding generator (Pyannote <code>Embedding</code>).</li><li data-source-line="339"><code>speaker_profiles</code> table with cosine similarity matching in <code>pgvector</code>.</li></ul></li><li data-source-line="340"><strong>Definition of Done:</strong> If John Doe is identified once in a meeting, future meetings automatically recognize his voice without manual intervention (<span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo>&gt;</mo><mn>85</mn><mi mathvariant="normal">%</mi></mrow><annotation encoding="application/x-tex">&gt;85\%</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.5782em;vertical-align:-0.0391em;"></span><span class="mrel">&gt;</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8056em;vertical-align:-0.0556em;"></span><span class="mord">85%</span></span></span></span> accuracy).</li></ul>
+<h3 id="sprint-4-secretary-ai-executive-minutes-presentation-weeks-78" data-source-line="342" tabindex="-1">Sprint 4: Secretary AI &amp; Executive Minutes Presentation (Weeks 7–8)</h3>
+<ul><li data-source-line="343"><strong>Goal:</strong> Transform output into executive corporate minutes and provide team UI controls.</li><li data-source-line="344"><strong>Deliverables:</strong><ul><li data-source-line="345">Structured prompt pipeline producing:<ul><li data-source-line="346">Attendees vs. Apologies (Invited minus Present)</li><li data-source-line="347">Discussion points mapped to named contributors</li><li data-source-line="348">Action items with explicit owners and ISO-8601 deadlines</li></ul></li><li data-source-line="349">UI additions: Bot status indicator (<code>Joining...</code>, <code>In Meeting</code>, <code>Processing</code>), speaker management screen, and one-click PDF export.</li></ul></li><li data-source-line="350"><strong>Definition of Done:</strong> Transcripts show named dialog (<code>John Doe: &quot;Let's review the budget&quot;</code>), and export produces an executive PDF with verified attendees, decisions, and assigned action items.</li></ul>
+<hr data-source-line="352">
+<h2 id="8-risk-management-mitigation-matrix" data-source-line="354" tabindex="-1">8. Risk Management &amp; Mitigation Matrix</h2>
+<table data-source-line="356" data-source-end-line="361"><thead><tr><th style="text-align: left">Risk</th><th style="text-align: left">Impact</th><th style="text-align: left">Likelihood</th><th style="text-align: left">Mitigation Strategy</th></tr></thead><tbody><tr><td style="text-align: left"><strong>Meeting Lobby Rejection</strong> (Host does not admit bot)</td><td style="text-align: left">High</td><td style="text-align: left">Medium</td><td style="text-align: left">Bot uses recognizable corporate display name (e.g. <code>Techyz Note Taker (Invited by John)</code>); UI provides manual upload fallback.</td></tr><tr><td style="text-align: left"><strong>Platform DOM Changes</strong> (Google Meet updates CSS classes)</td><td style="text-align: left">Medium</td><td style="text-align: left">Medium</td><td style="text-align: left">Decouple DOM selectors into versioned JSON configs; use heuristic attributes (<code>[data-self-name]</code>, <code>aria-label</code>) rather than obfuscated class names.</td></tr><tr><td style="text-align: left"><strong>Simultaneous Speakers</strong> (Cross-talk overlap)</td><td style="text-align: left">Medium</td><td style="text-align: left">High</td><td style="text-align: left">Combine DOM active-speaker signals with Pyannote overlap detection; mark multi-speaker turns with dual attribution.</td></tr><tr><td style="text-align: left"><strong>Voiceprint Drift</strong> (Microphone change or sickness)</td><td style="text-align: left">Low</td><td style="text-align: left">Medium</td><td style="text-align: left">Update profile vectors using a moving centroid average rather than a single sample; allow 1-click re-attribution in the UI.</td></tr></tbody></table>
+<hr data-source-line="363">
+<h2 id="9-next-steps-team-handoff" data-source-line="365" tabindex="-1">9. Next Steps &amp; Team Handoff</h2>
+<ol><li data-source-line="367"><strong>Review &amp; Approval:</strong> Align with product and infrastructure leads on the proposed sprint milestones.</li><li data-source-line="368"><strong>Repository Scaffolding:</strong> Create <code>services/bot</code> directory for the headless Chromium bot container.</li><li data-source-line="369"><strong>Database Migration:</strong> Apply migration <code>000008_meeting_bot_and_voiceprints.up.sql</code>.</li><li data-source-line="370"><strong>Kickoff Sprint 1:</strong> Build the Google Meet headless browser ingress service.</li></ol>
+  </article>
+  <script src="file:///c:/Users/Admin/.antigravity-ide/extensions/sivanliu.super-markdown-1.0.0-universal/media/vendor/mermaid/mermaid.min.js"></script><script>mermaid.initialize({startOnLoad:true,securityLevel:"strict"});</script>
+  <script>
+const renderBlockTones = ["auto", "light", "dark"];
+function setRenderBlockTone(block, button, tone) {
+  block.classList.toggle("render-block-tone-light", tone === "light");
+  block.classList.toggle("render-block-tone-dark", tone === "dark");
+  block.dataset.renderBlockTone = tone;
+  if (!button) return;
+  button.dataset.blockTone = tone;
+  const label = ["auto","light","dark"].includes(tone) ? ({
+    auto: button.getAttribute("data-tone-auto-label"),
+    light: button.getAttribute("data-tone-light-label"),
+    dark: button.getAttribute("data-tone-dark-label")
+  })[tone] : button.getAttribute("data-tone-auto-label");
+  button.textContent = label || tone;
+  const title = button.getAttribute("data-tone-label") || "Colors";
+  button.setAttribute("data-hover-tooltip", title + ": " + button.textContent);
+  button.setAttribute("aria-label", title + ": " + button.textContent);
+}
+document.addEventListener("click", async function (event) {
+  const toneButton = event.target.closest && event.target.closest(".code-color-toggle");
+  if (toneButton) {
+    const block = toneButton.closest(".code-block, .diagram-block, .math-block");
+    if (!block) return;
+    const current = toneButton.getAttribute("data-block-tone") || block.dataset.renderBlockTone || "auto";
+    const next = ["auto","light","dark"][(["auto","light","dark"].indexOf(current) + 1) % 3] || "auto";
+    setRenderBlockTone(block, toneButton, next);
+    return;
+  }
+  const button = event.target.closest && event.target.closest(".copy-code");
+  if (!button) return;
+  const block = button.closest(".code-block, .diagram-block");
+  const source = block && block.querySelector(".code-copy-source");
+  const code = block && (block.querySelector("pre code") || block.querySelector("pre"));
+  const text = source
+    ? (source.content ? source.content.textContent : source.textContent) || ""
+    : button.getAttribute("data-copy-text") || (code ? code.innerText : "");
+  try {
+    await navigator.clipboard.writeText(text);
+    const label = button.getAttribute("data-copy-label") || "Copy";
+    button.textContent = button.getAttribute("data-copied-label") || "Copied";
+    setTimeout(function () { button.textContent = label; }, 1200);
+  } catch {
+    button.textContent = "Copy failed";
+  }
+});
+</script>
+</body>
+</html>

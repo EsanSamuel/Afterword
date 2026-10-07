@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"time"
 
 	"example.com/internal/config"
@@ -85,7 +86,7 @@ func (jm *JobManager) EnqueueMeetingProcess(ctx context.Context, payload Meeting
 		return nil, fmt.Errorf("marshaling task payload: %w", err)
 	}
 
-	task := asynq.NewTask(TypeMeetingProcess, data, asynq.MaxRetry(2), asynq.Timeout(30*time.Minute))
+	task := asynq.NewTask(TypeMeetingProcess, data, asynq.MaxRetry(1), asynq.Timeout(3*time.Hour))
 	return jm.client.EnqueueContext(ctx, task)
 }
 
@@ -134,7 +135,16 @@ func (jm *JobManager) handleMeetingProcess(ctx context.Context, t *asynq.Task) e
 	// 1. Initial Processing State
 	_, _ = jm.meetings.UpdateMeetingProcessingStatus(ctx, meetingID, "PROCESSING", 10, "Transcribing audio with Whisper", "")
 
-	// 2. Transcription
+	// 2. Transcription with duration awareness
+	meetingRecord, _ := jm.meetings.GetMeeting(ctx, meetingID)
+	if meetingRecord.DurationSeconds > 0 && jm.logger != nil {
+		jm.logger.INFO(fmt.Sprintf("Transcribing meeting %s with duration=%.1fs", meetingID, meetingRecord.DurationSeconds))
+	}
+	if meetingRecord.DurationSeconds > 900.0 && os.Getenv("WHISPER_AUTO_FAST_MODE") != "false" {
+		if fb := os.Getenv("WHISPER_FALLBACK_MODEL_PATH"); fb != "" {
+			whisperModelPath = fb
+		}
+	}
 	startTime := time.Now()
 	whisperJSON, err := jm.transcription.TranscribeWAV(audioPath, meetingID.String(), whisperModelPath)
 	if err != nil {
@@ -142,7 +152,7 @@ func (jm *JobManager) handleMeetingProcess(ctx context.Context, t *asynq.Task) e
 	}
 
 	transcriptElapsed := time.Since(startTime).Seconds()
-	meetingRecord, err := jm.meetings.GetMeeting(ctx, meetingID)
+	meetingRecord, err = jm.meetings.GetMeeting(ctx, meetingID)
 	if err == nil {
 		whisperInference, infErr := inference.CollectWhisperMetrics(whisperJSON.Pid, time.Duration(transcriptElapsed*float64(time.Second)), meetingRecord.DurationSeconds)
 		if infErr == nil && jm.logger != nil {
