@@ -8,9 +8,13 @@ import (
 )
 
 func InitLogger() *logClient.Client {
-	api_key := os.Getenv("SENSORY_API_KEY")
+	apiKey := os.Getenv("SENSORY_API_KEY")
+	if apiKey == "" {
+		fmt.Println("Sensory telemetry disabled (no SENSORY_API_KEY set)")
+		return logClient.NewNoOp()
+	}
 
-	logger, err := logClient.New(api_key)
+	logger, err := logClient.New(apiKey)
 	if err != nil {
 		fmt.Println("Logger connection failed!", err)
 		return logClient.NewNoOp()

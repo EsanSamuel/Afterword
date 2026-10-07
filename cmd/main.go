@@ -64,7 +64,7 @@ func main() {
 	// services
 	fileService := services.NewFileService(storageDir, maxSize)
 	audioService := services.NewAudioService("", 5*time.Minute)
-	transcribeService := services.NewTranscribeService(llmService, vectorRepository, transcriptRepository)
+	transcribeService := services.NewTranscribeService(llmService, vectorRepository, transcriptRepository, cfg.Transcription)
 	meetingService := dbservices.NewMeetingService(meetingRepository)
 	transcriptService := dbservices.NewTranscriptService(transcriptRepository)
 	authService := dbservices.NewAuthService(dbPool, authRepository)
