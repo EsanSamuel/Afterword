@@ -253,7 +253,10 @@ Protected routes require an active session cookie obtained via `/api/v1/auth/log
 
 ### Recordings & Processing (`/api/v1/recordings`)
 - `POST /api/v1/recordings`: Upload audio/video recording (multipart field: `recording`). Executes audio extraction, Whisper STT, diarization, chunk embeddings, and LLM summarization.
+- `POST /api/v1/recordings/meet`: Join and record a Google Meet, then queue the audio for the same transcription and AI-processing workflow. JSON body: `{"meet_url":"https://meet.google.com/abc-defg-hij","bot_name":"Afterword","max_minutes":30}`. The meeting URL is supplied per request. `bot_name` defaults to `Techyz Notetaker`; `max_minutes` defaults to `10` and is capped at `1440`. The endpoint returns after capture with the meeting and processing job IDs.
 - `POST /api/v1/recordings/:id/generate-ai-results`: Re-trigger AI analysis, chunk embeddings, decisions, and action item generation on an existing meeting.
+
+The Meet recorder attaches to Chrome's remote debugging endpoint at `http://127.0.0.1:9222` by default. Set `MEETBOT_ATTACH_URL` to override it. The backend must be able to reach that Chrome instance, and the Meet bot source must be available under the repository root; set `MEETBOT_DIR` if the backend is started from another working directory.
 
 ### Meetings & Outcomes (`/api/v1/meetings`)
 - `GET /api/v1/meetings`: List all meetings for the current user's organization.
