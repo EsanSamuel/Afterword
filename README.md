@@ -3,6 +3,7 @@
 **AI Note Taker** (also referred to as *Afterword*) is an intelligent, local-first meeting intelligence and transcription platform. It ingests audio or video recordings, extracts and standardizes audio, transcribes speech with hardware-accelerated local models, identifies distinct speakers, and leverages AI to generate timestamped transcripts, structured action items, decisions, vector embeddings, and executive meeting summaries.
 
 > For an in-depth architectural breakdown, sequence diagrams, and database entity relationships, see [architecture.md](architecture.md).
+> For the Google Meet bot capture flow and its backend integration, see [meetbot/architecture.md](meetbot/architecture.md).
 
 ---
 
