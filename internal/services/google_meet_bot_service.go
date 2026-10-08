@@ -97,9 +97,17 @@ func (s *GoogleMeetBotService) RunMeetBot(ctx context.Context, repoRoot, outputP
 		args = append([]string{"run", "./meetbot/cmd/record"}, args...)
 	}
 
-	browserPath, err := findBrowser()
-	if err != nil {
-		return err
+	browser_env_path := os.Getenv("MEETBOT_BROWSER_PATH")
+	browserPath := ""
+
+	if browser_env_path != "" {
+		browserPath = browser_env_path
+	} else {
+		var err error
+		browserPath, err = findBrowser()
+		if err != nil {
+			return err
+		}
 	}
 
 	openBrowserCmd := exec.Command(
