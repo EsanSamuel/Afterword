@@ -18,7 +18,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"log" 
+	"log"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -84,6 +84,11 @@ const hookJS = `
 
   let rec = null;
   let pending = 0;
+
+  window.__ctxState = () => ctx.state;
+  window.__recState = () => (rec ? rec.state : 'not-started');
+  // Chrome starts audio engines suspended until a user action; keep nudging it awake
+  setInterval(() => { if (ctx.state === 'suspended') ctx.resume().catch(() => {}); }, 1000);
 
   window.__startRec = () => {
     ctx.resume();
@@ -475,7 +480,11 @@ func run(stop context.Context, attach, url, name, outWav string, maxMin int) err
 	shot(pg, "06_joined")
 
 	log.Println("[7/7] JOINED. Recording. Press Ctrl+C to stop.")
-	if !evalBool(pg, `window.__startRec()`) {
+	var started bool
+	startErr := chromedp.Run(pg, chromedp.Evaluate(`window.__startRec()`, &started,
+		// treat the call as a user action so Chrome lets the audio engine start
+		func(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithUserGesture(true) }))
+	if startErr != nil || !started {
 		return fail(pg, "07_no_recorder", "could not start the in-page recorder (hook script did not load?)")
 	}
 	announce(pg)
@@ -497,12 +506,16 @@ loop:
 		case <-tick.C:
 			if !inMeeting(pg) {
 				log.Println("meeting ended or bot was removed")
+				shot(pg, "07_left")
+				dumpText(pg)
 				break loop
 			}
 			if time.Since(lastProgress) > 10*time.Second {
 				tracks := evalString(pg, `String(window.__trackCount ? window.__trackCount() : -1)`)
-				log.Printf("   recording... %d KB received, audio tracks hooked: %s",
-					received.Load()/1024, tracks)
+				actx := evalString(pg, `window.__ctxState ? window.__ctxState() : 'no-hook'`)
+				rstate := evalString(pg, `window.__recState ? window.__recState() : 'no-hook'`)
+				log.Printf("   recording... %d KB received, tracks hooked: %s, audio engine: %s, recorder: %s",
+					received.Load()/1024, tracks, actx, rstate)
 				lastProgress = time.Now()
 			}
 		}
@@ -520,6 +533,10 @@ loop:
 	_ = f.Close()
 	cw.mu.Unlock()
 
+	if received.Load() == 0 {
+		_ = os.Remove(webmPath)
+		return fmt.Errorf("no audio data arrived from the page, so there is nothing to convert (check the 'audio engine' and 'recorder' states in the log above)")
+	}
 	log.Printf("converting %d KB of raw audio to WAV", received.Load()/1024)
 	if err := toWav(webmPath, outWav); err != nil {
 		return fmt.Errorf("convert to wav (raw audio kept at %s): %w", webmPath, err)

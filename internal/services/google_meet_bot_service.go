@@ -110,10 +110,15 @@ func (s *GoogleMeetBotService) RunMeetBot(ctx context.Context, repoRoot, outputP
 		}
 	}
 
+	profileDir := os.Getenv("MEETBOT_BROWSER_PROFILE_DIR")
+	if profileDir == "" {
+		profileDir = filepath.Join(os.TempDir(), "meetbot-profile")
+	}
+
 	openBrowserCmd := exec.Command(
 		browserPath,
 		"--remote-debugging-port=9222",
-		"--user-data-dir=C:\\meetbot-profile",
+		"--user-data-dir=" + profileDir,
 		"--mute-audio",
 	)
 
@@ -131,7 +136,7 @@ func (s *GoogleMeetBotService) RunMeetBot(ctx context.Context, repoRoot, outputP
 }
 
 func findBrowser() (string, error) {
-	candidates := []string{
+	/*candidates := []string{
 		`C:\Program Files\Microsoft\Edge\Application\msedge.exe`,
 		`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
 		filepath.Join(os.Getenv("LOCALAPPDATA"), `Microsoft\Edge\Application\msedge.exe`),
@@ -139,13 +144,15 @@ func findBrowser() (string, error) {
 		`C:\Program Files\Google\Chrome\Application\chrome.exe`,
 		`C:\Program Files (x86)\Google\Chrome\Application\chrome.exe`,
 		filepath.Join(os.Getenv("LOCALAPPDATA"), `Google\Chrome\Application\chrome.exe`),
-	}
+	}*/
 
-	for _, path := range candidates {
-		if _, err := os.Stat(path); err == nil {
+	candidates := []string{"google-chrome", "chrome", "chromium", "chromium-browser", "msedge"}
+
+	for _, name := range candidates {
+		if path, err := exec.LookPath(name); err == nil {
 			return path, nil
 		}
 	}
 
-	return "", fmt.Errorf("Chrome or Edge not found")
+	return "", fmt.Errorf("supported browser not found")
 }
