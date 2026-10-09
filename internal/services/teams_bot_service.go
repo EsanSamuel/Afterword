@@ -1,0 +1,121 @@
+package services
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+type TeamsBotService struct{}
+
+func NewTeamsBotService() *TeamsBotService {
+	return &TeamsBotService{}
+}
+
+func (s *TeamsBotService) ValidateTeamsURL(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	parsed, err := url.ParseRequestURI(value)
+	if err != nil || parsed.Scheme != "https" || parsed.User != nil || parsed.Port() != "" {
+		return "", fmt.Errorf("teams_url must be a valid https Microsoft Teams meeting link")
+	}
+
+	host := strings.ToLower(parsed.Hostname())
+	path := parsed.EscapedPath()
+	var meetingID string
+	if strings.HasPrefix(path, "/l/meetup-join/") {
+		meetingID = strings.TrimPrefix(path, "/l/meetup-join/")
+	} else if strings.HasPrefix(path, "/meet/") {
+		meetingID = strings.TrimPrefix(path, "/meet/")
+	}
+	if (host != "teams.microsoft.com" && host != "teams.live.com") || strings.Trim(meetingID, "/") == "" {
+		return "", fmt.Errorf("teams_url must be a supported Microsoft Teams meeting link")
+	}
+	return parsed.String(), nil
+}
+
+func (s *TeamsBotService) FindTeamsBotRepoRoot() (string, error) {
+	if configuredRoot := os.Getenv("MEETBOT_DIR"); configuredRoot != "" {
+		root, err := filepath.Abs(configuredRoot)
+		if err != nil {
+			return "", fmt.Errorf("resolving MEETBOT_DIR: %w", err)
+		}
+		if _, err := os.Stat(filepath.Join(root, "meetbot", "cmd", "record", "main.go")); err != nil {
+			return "", fmt.Errorf("MEETBOT_DIR does not contain meetbot/cmd/record: %w", err)
+		}
+		return root, nil
+	}
+
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("getting working directory: %w", err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "meetbot", "cmd", "record", "main.go")); err == nil {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return "", fmt.Errorf("could not find meetbot/cmd/record from the current directory; set MEETBOT_DIR to the repository root")
+}
+
+func (s *TeamsBotService) RunTeamsBot(ctx context.Context, repoRoot, outputPath, teamsURL, botName string, maxMinutes int) error {
+	attachURL := os.Getenv("MEETBOT_ATTACH_URL")
+	if attachURL == "" {
+		attachURL = DefaultMeetBotAttachURL
+	}
+
+	command := os.Getenv("MEETBOT_EXECUTABLE")
+	args := []string{
+		"-attach", attachURL,
+		"-out", outputPath,
+		"-max", strconv.Itoa(maxMinutes),
+		teamsURL,
+		botName,
+	}
+	if command == "" {
+		command = "go"
+		args = append([]string{"run", "./meetbot/cmd/record"}, args...)
+	}
+
+	browserPath := os.Getenv("MEETBOT_BROWSER_PATH")
+	if browserPath == "" {
+		var err error
+		browserPath, err = findBrowser()
+		if err != nil {
+			return err
+		}
+	}
+
+	profileDir := os.Getenv("MEETBOT_BROWSER_PROFILE_DIR")
+	if profileDir == "" {
+		profileDir = filepath.Join(os.TempDir(), "meetbot-profile")
+	}
+
+	openBrowserCmd := exec.Command(
+		browserPath,
+		"--remote-debugging-port=9222",
+		"--user-data-dir="+profileDir,
+		"--mute-audio",
+	)
+	if err := openBrowserCmd.Start(); err != nil {
+		return fmt.Errorf("failed to open browser: %w", err)
+	}
+
+	cmd := exec.CommandContext(ctx, command, args...)
+	cmd.Dir = repoRoot
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("Teams bot command failed: %w", err)
+	}
+	return nil
+}

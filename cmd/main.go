@@ -65,7 +65,8 @@ func main() {
 	fileService := services.NewFileService(storageDir, maxSize)
 	audioService := services.NewAudioService("", 5*time.Minute)
 	meetBotService := services.NewGoogleMeetBotService()
-	transcribeService := services.NewTranscribeService(llmService, vectorRepository, transcriptRepository, cfg.Transcription)
+	teamsBotService := services.NewTeamsBotService()
+	transcribeService := services.NewTranscribeService(llmService, vectorRepository, transcriptRepository)
 	meetingService := dbservices.NewMeetingService(meetingRepository)
 	transcriptService := dbservices.NewTranscriptService(transcriptRepository)
 	authService := dbservices.NewAuthService(dbPool, authRepository)
@@ -81,7 +82,7 @@ func main() {
 
 	// handlers
 	authHandler := handlers.NewAuthHandler(authService)
-	recordingHandler := handlers.NewRecordingHandler(fileService, audioService, transcribeService, meetingService, transcriptService, jobManager, meetBotService, LOGGER)
+	recordingHandler := handlers.NewRecordingHandler(fileService, audioService, transcribeService, meetingService, transcriptService, jobManager, meetBotService, teamsBotService, LOGGER)
 	meetingHandler := handlers.NewMeetingHandler(meetingService)
 	transcriptHandler := handlers.NewTranscriptHandler(transcriptService, transcribeService)
 
