@@ -4,6 +4,7 @@
 !.env.example
 
 # Runtime generated audio & data
+
 recordings/*
 !recordings/.gitkeep
 transcripts/*

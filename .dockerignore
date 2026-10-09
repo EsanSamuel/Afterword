@@ -1,0 +1,13 @@
+.git
+.gitignore
+.env
+.env.*
+recordings/
+audio/
+transcripts/
+summaries/
+server
+server.log
+whisper/whisper.cpp/build/
+whisper/whisper.cpp/models/*.bin
+whisper/whisper.cpp/*.bin

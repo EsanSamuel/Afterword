@@ -43,39 +43,45 @@ func NewLLMService(cfg config.LLMConfig) (LLMService, error) {
 		if model == "" {
 			model = "llama3.1"
 		}
+		fallbackModel := cfg.OllamaFallbackModel
+		if fallbackModel == "" {
+			fallbackModel = "llama3.2:1b"
+		}
 		embedModel := cfg.OllamaEmbedModel
 		if embedModel == "" {
 			embedModel = "all-minilm"
 		}
-		return NewOllamaService(baseURL, model, embedModel), nil
+		return NewOllamaService(baseURL, model, fallbackModel, embedModel), nil
 	}
 }
 
 // ---- Ollama Provider ----
 
 type ollamaService struct {
-	baseURL    string
-	model      string
-	embedModel string
-	client     *http.Client
+	baseURL       string
+	model         string
+	fallbackModel string
+	embedModel    string
+	client        *http.Client
 }
 
-func NewOllamaService(baseURL, model, embedModel string) LLMService {
+func NewOllamaService(baseURL, model, fallbackModel, embedModel string) LLMService {
 	dialer := &net.Dialer{
 		Timeout: 5 * time.Second,
 	}
 	transport := &http.Transport{
 		DialContext:           dialer.DialContext,
-		ResponseHeaderTimeout: 60 * time.Second,
+		ResponseHeaderTimeout: 300 * time.Second,
 		IdleConnTimeout:       90 * time.Second,
 		MaxIdleConns:          10,
 	}
 	return &ollamaService{
-		baseURL:    strings.TrimRight(baseURL, "/"),
-		model:      model,
-		embedModel: embedModel,
+		baseURL:       strings.TrimRight(baseURL, "/"),
+		model:         model,
+		fallbackModel: fallbackModel,
+		embedModel:    embedModel,
 		client: &http.Client{
-			Timeout:   75 * time.Second,
+			Timeout:   360 * time.Second,
 			Transport: transport,
 		},
 	}
@@ -92,9 +98,9 @@ type ollamaGenerateResponse struct {
 	Error    string `json:"error,omitempty"`
 }
 
-func (s *ollamaService) Generate(ctx context.Context, prompt string) (string, error) {
+func (s *ollamaService) doGenerate(ctx context.Context, modelName, prompt string) (string, error) {
 	reqBody := ollamaGenerateRequest{
-		Model:  s.model,
+		Model:  modelName,
 		Prompt: prompt,
 		Stream: false,
 	}
@@ -137,6 +143,26 @@ func (s *ollamaService) Generate(ctx context.Context, prompt string) (string, er
 	return strings.TrimSpace(genResp.Response), nil
 }
 
+func (s *ollamaService) Generate(ctx context.Context, prompt string) (string, error) {
+	resp, err := s.doGenerate(ctx, s.model, prompt)
+	if err == nil {
+		return resp, nil
+	}
+
+	// Automated Model Cascading Fallback
+	if s.fallbackModel != "" && s.fallbackModel != s.model {
+		fmt.Printf("[Ollama Fallback] Primary model %s failed (%v); retrying with fallback model %s\n", s.model, err, s.fallbackModel)
+		fallbackResp, fallbackErr := s.doGenerate(ctx, s.fallbackModel, prompt)
+		if fallbackErr == nil {
+			fmt.Printf("[Ollama Fallback] Fallback model %s succeeded\n", s.fallbackModel)
+			return fallbackResp, nil
+		}
+		return "", fmt.Errorf("primary model %s failed (%v) and fallback model %s failed (%v)", s.model, err, s.fallbackModel, fallbackErr)
+	}
+
+	return "", err
+}
+
 type ollamaEmbedRequest struct {
 	Model string `json:"model"`
 	Input string `json:"input"`
@@ -158,7 +184,6 @@ type ollamaLegacyEmbeddingResponse struct {
 }
 
 func (s *ollamaService) GenerateEmbedding(ctx context.Context, text string) ([]float32, error) {
-	// First attempt /api/embed (Ollama modern endpoint)
 	embedReq := ollamaEmbedRequest{
 		Model: s.embedModel,
 		Input: text,
@@ -185,11 +210,9 @@ func (s *ollamaService) GenerateEmbedding(ctx context.Context, text string) ([]f
 			return nil, fmt.Errorf("ollama embed error (%d): %s", resp.StatusCode, string(body))
 		}
 	} else {
-		// Network / dial error - do not retry legacy endpoint if host is unreachable
 		return nil, fmt.Errorf("ollama embed request failed: %w", err)
 	}
 
-	// Fallback to /api/embeddings only for older Ollama versions that returned 404 on /api/embed
 	legacyReq := ollamaLegacyEmbeddingRequest{
 		Model:  s.embedModel,
 		Prompt: text,
@@ -242,7 +265,7 @@ func NewGeminiService(apiKey, model, ollamaBaseURL, ollamaEmbedModel string) (LL
 
 	var ollamaSvc LLMService
 	if ollamaBaseURL != "" && ollamaEmbedModel != "" {
-		ollamaSvc = NewOllamaService(ollamaBaseURL, "", ollamaEmbedModel)
+		ollamaSvc = NewOllamaService(ollamaBaseURL, "", "", ollamaEmbedModel)
 	}
 
 	return &geminiService{

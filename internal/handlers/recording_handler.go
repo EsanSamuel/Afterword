@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -112,6 +113,26 @@ func (handler *RecordingHandler) Create(c *gin.Context) {
 	}
 
 	whisperModelPath := os.Getenv("WHISPER_MODEL_PATH")
+	autoFast := true
+	if envFast := os.Getenv("WHISPER_AUTO_FAST_MODE"); envFast != "" {
+		if b, err := strconv.ParseBool(envFast); err == nil {
+			autoFast = b
+		}
+	}
+	threshold := 900.0
+	if envThresh := os.Getenv("WHISPER_FAST_MODE_THRESHOLD_SECONDS"); envThresh != "" {
+		if f, err := strconv.ParseFloat(envThresh, 64); err == nil && f > 0 {
+			threshold = f
+		}
+	}
+	fallbackModel := os.Getenv("WHISPER_FALLBACK_MODEL_PATH")
+	if fallbackModel == "" {
+		fallbackModel = "/app/models/ggml-base.bin"
+	}
+	if autoFast && audio.Duration.Seconds() > threshold {
+		whisperModelPath = fallbackModel
+	}
+
 	taskInfo, err := handler.jobManager.EnqueueMeetingProcess(c.Request.Context(), jobs.MeetingProcessPayload{
 		MeetingID:        meeting.ID,
 		AudioPath:        audio.Path,
