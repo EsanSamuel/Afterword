@@ -1,12 +1,14 @@
-// Phase 2: join a Google Meet and record its audio to a WAV file.
+// Meeting recorder bot for Google Meet and Microsoft Teams (web).
+// The platform is picked from the link. Audio is captured INSIDE the page
+// (hooked WebRTC tracks -> WebAudio mix -> MediaRecorder) and saved as a WAV.
 //
 // Launch mode (bot starts its own Chrome):
 //
 //	go run ./cmd/record -out meeting.wav "https://meet.google.com/abc-defg-hij" "Techyz Notetaker"
 //
-// Attach mode (you start Chrome yourself with --remote-debugging-port=9222):
+// Attach mode (you start Chrome/Edge yourself with --remote-debugging-port=9222):
 //
-//	go run ./cmd/record -attach http://127.0.0.1:9222 -out meeting.wav "https://meet.google.com/abc-defg-hij"
+//	go run ./cmd/record -attach http://127.0.0.1:9222 -out meeting.wav "<meeting link>"
 //
 // Press Ctrl+C to stop: the bot flushes the audio, leaves the call and writes the WAV.
 package main
@@ -43,11 +45,9 @@ const (
 	consentMsg   = "Hi! I'm an AI notetaker. This meeting is being recorded and transcribed."
 )
 
-var meetURL = regexp.MustCompile(`^https://meet\.google\.com/`)
-
-// hookJS runs in every new document BEFORE Meet's own scripts. It wraps
+// hookJS runs in every new document BEFORE the meeting site's own scripts. It wraps
 // RTCPeerConnection so every incoming audio track is mixed into one stream,
-// and exposes __startRec / __stopRec / __trackCount for Go to call.
+// and exposes __startRec / __stopRec / diagnostics for Go to call.
 const hookJS = `
 (() => {
   if (window.__recHooked) return;
@@ -123,7 +123,31 @@ const hookJS = `
 })();
 `
 
-// ---------- page helpers ----------
+// ---------- platform adapters ----------
+
+// platform holds everything that differs between meeting sites.
+// The recorder in run() is shared and never changes.
+type platform struct {
+	name     string
+	match    *regexp.Regexp
+	prejoin  func(ctx, stop context.Context, name string) error // get from the link to "join requested"
+	inLobby  func(ctx context.Context) bool                      // waiting for the host to admit us
+	inCall   func(ctx context.Context) bool                      // really inside the meeting
+	blocked  func(ctx context.Context) string                    // non-empty if refused / meeting over
+	announce func(ctx context.Context)                           // post the recording notice in chat
+	leave    func(ctx context.Context) bool
+}
+
+func detectPlatform(url string) *platform {
+	for _, p := range []*platform{meetPlatform(), teamsPlatform()} {
+		if p.match.MatchString(url) {
+			return p
+		}
+	}
+	return nil
+}
+
+// ---------- generic page helpers ----------
 
 func evalBool(ctx context.Context, js string) bool {
 	var ok bool
@@ -141,39 +165,40 @@ func evalString(ctx context.Context, js string) string {
 	return s
 }
 
+func exists(ctx context.Context, sel string) bool {
+	q, _ := json.Marshal(sel)
+	return evalBool(ctx, fmt.Sprintf(`!!document.querySelector(%s)`, q))
+}
+
 func clickSel(ctx context.Context, sel string) bool {
 	q, _ := json.Marshal(sel)
 	return evalBool(ctx, fmt.Sprintf(
 		`(()=>{const e=document.querySelector(%s); if(!e) return false; e.click(); return true})()`, q))
 }
 
-// clickButtonText clicks the first button containing any of the texts and returns which text matched.
-func clickButtonText(ctx context.Context, texts ...string) string {
-	q, _ := json.Marshal(texts)
+// clickByText clicks the first element in scope whose text or aria-label contains any
+// of the texts (case-insensitive) and returns which text matched.
+func clickByText(ctx context.Context, scope string, texts ...string) string {
+	t, _ := json.Marshal(texts)
+	s, _ := json.Marshal(scope)
+	return evalString(ctx, fmt.Sprintf(`(()=>{
+		const t=%s.map(x=>x.toLowerCase());
+		const label=e=>((e.innerText||'')+' '+(e.getAttribute('aria-label')||'')).toLowerCase();
+		const el=[...document.querySelectorAll(%s)].find(e=>t.some(x=>label(e).includes(x)));
+		if(!el) return '';
+		const m=t.find(x=>label(el).includes(x));
+		el.click(); return m;})()`, t, s))
+}
+
+// pageFind returns the first match of the regex pattern in the page text ("" if none).
+func pageFind(ctx context.Context, pattern string) string {
+	q, _ := json.Marshal(pattern)
 	return evalString(ctx, fmt.Sprintf(
-		`(()=>{const t=%s; const b=[...document.querySelectorAll('button')]
-		  .find(b=>t.some(s=>b.innerText.includes(s)));
-		  if(!b) return ''; const m=t.find(s=>b.innerText.includes(s)); b.click(); return m;})()`, q))
+		`(()=>{const m=document.body.innerText.match(new RegExp(%s,'i')); return m?m[0]:''})()`, q))
 }
 
-// inLobby is true while Meet shows "wait until a host lets you in". The lobby also has a
-// "Leave call" button, so that button alone does not prove the bot is inside the meeting.
-func inLobby(ctx context.Context) bool {
-	return evalBool(ctx, `/(wait until a meeting host|asking to be let in|let you in soon|someone will let you in)/i.test(document.body.innerText)`)
-}
-
-// inMeeting is true only when the bot is really in the call (Leave call button present and not in the lobby).
-func inMeeting(ctx context.Context) bool {
-	return evalBool(ctx, `!!document.querySelector('button[aria-label*="Leave call"]')`) && !inLobby(ctx)
-}
-
-// blocked returns a reason if Meet is showing a "you can't join" style message.
-func blocked(ctx context.Context) string {
-	return evalString(ctx, `(()=>{
-		const t=document.body.innerText;
-		const m=t.match(/(denied your request|no one responded|can't join this video call|you can.t join|meeting has ended)/i);
-		return m ? m[0] : '';
-	})()`)
+func pageMatches(ctx context.Context, pattern string) bool {
+	return pageFind(ctx, pattern) != ""
 }
 
 func waitFor(stop context.Context, timeout time.Duration, cond func() bool) bool {
@@ -202,11 +227,24 @@ func shot(ctx context.Context, name string) {
 	}
 }
 
+// dumpButtons prints every button label (and its data-tid if it has one). When a selector
+// breaks, this shows what the site calls things now.
 func dumpButtons(ctx context.Context) {
 	out := evalString(ctx, `JSON.stringify([...document.querySelectorAll('button')]
-		.map(b => (b.getAttribute('aria-label') || b.innerText || '').trim())
-		.filter(Boolean))`)
+		.map(b => {
+			const l = (b.getAttribute('aria-label') || b.innerText || '').trim();
+			const t = b.getAttribute('data-tid');
+			return t ? l + ' [data-tid=' + t + ']' : l;
+		}).filter(Boolean))`)
 	log.Printf("   buttons on page: %s", out)
+}
+
+// dumpInputs prints text boxes and switches, to find the name field and device toggles.
+func dumpInputs(ctx context.Context) {
+	out := evalString(ctx, `JSON.stringify([...document.querySelectorAll('input,[role="switch"],[role="checkbox"],[role="textbox"]')]
+		.map(e => [e.tagName, e.getAttribute('data-tid'), e.getAttribute('aria-label'), e.getAttribute('placeholder')]
+			.filter(Boolean).join(' | ')).slice(0, 30))`)
+	log.Printf("   inputs on page: %s", out)
 }
 
 func dumpText(ctx context.Context) {
@@ -216,40 +254,44 @@ func dumpText(ctx context.Context) {
 func fail(ctx context.Context, shotName, msg string) error {
 	shot(ctx, shotName)
 	dumpButtons(ctx)
+	dumpInputs(ctx)
 	dumpText(ctx)
 	return fmt.Errorf("%s", msg)
 }
 
-// enterName fills the guest name box and checks that the box really holds the name.
-func enterName(ctx context.Context, name string) error {
-	const sel = `input[aria-label="Your name"]`
-
+// enterName fills a name box and checks that the box really holds the name.
+func enterName(ctx context.Context, sel, name string) error {
 	c, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if err := chromedp.Run(c, chromedp.WaitVisible(sel)); err != nil {
 		return fmt.Errorf("name field not found: %w", err)
 	}
-	time.Sleep(1 * time.Second)
+	time.Sleep(1 * time.Second) // let the page finish re-rendering
 
+	q, _ := json.Marshal(sel)
+	read := fmt.Sprintf(`(document.querySelector(%s)||{}).value||''`, q)
+
+	// Attempt 1: click, clear, type like a person
 	_ = chromedp.Run(ctx,
 		chromedp.Click(sel),
 		chromedp.Clear(sel),
 		chromedp.SendKeys(sel, name),
 	)
-	if got := evalString(ctx, `document.querySelector('input[aria-label="Your name"]').value`); got == name {
+	if got := evalString(ctx, read); got == name {
 		log.Printf("   name typed: %q", got)
 		return nil
 	}
 
-	q, _ := json.Marshal(name)
+	// Attempt 2: set the value the way React expects, then fire input events
+	n, _ := json.Marshal(name)
 	evalBool(ctx, fmt.Sprintf(`(()=>{
-		const i=document.querySelector('input[aria-label="Your name"]');
+		const i=document.querySelector(%s);
 		const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;
 		set.call(i,%s);
 		i.dispatchEvent(new Event('input',{bubbles:true}));
 		i.dispatchEvent(new Event('change',{bubbles:true}));
-		return true})()`, q))
-	got := evalString(ctx, `document.querySelector('input[aria-label="Your name"]').value`)
+		return true})()`, q, n))
+	got := evalString(ctx, read)
 	if got != name {
 		return fmt.Errorf("name box contains %q instead of %q", got, name)
 	}
@@ -257,8 +299,70 @@ func enterName(ctx context.Context, name string) error {
 	return nil
 }
 
-// announce posts a consent message in chat. Best effort: selectors change often.
-func announce(ctx context.Context) {
+// ---------- Google Meet adapter ----------
+
+const meetNameSel = `input[aria-label="Your name"]`
+
+func meetPlatform() *platform {
+	return &platform{
+		name:     "Google Meet",
+		match:    regexp.MustCompile(`^https://meet\.google\.com/`),
+		prejoin:  meetPrejoin,
+		inLobby:  meetInLobby,
+		inCall:   meetInCall,
+		blocked:  meetBlocked,
+		announce: meetAnnounce,
+		leave: func(ctx context.Context) bool {
+			return clickSel(ctx, `button[aria-label*="Leave call"]`)
+		},
+	}
+}
+
+// The lobby also has a "Leave call" button, so that button alone does not prove we are inside.
+func meetInLobby(ctx context.Context) bool {
+	return pageMatches(ctx, `wait until a meeting host|asking to be let in|let you in soon|someone will let you in`)
+}
+
+func meetInCall(ctx context.Context) bool {
+	return exists(ctx, `button[aria-label*="Leave call"]`) && !meetInLobby(ctx)
+}
+
+func meetBlocked(ctx context.Context) string {
+	return pageFind(ctx, `denied your request|no one responded|can't join this video call|you can.t join|meeting has ended`)
+}
+
+func meetPrejoin(ctx, stop context.Context, name string) error {
+	log.Println("[3/7] entering bot name")
+	if waitFor(stop, 15*time.Second, func() bool { return exists(ctx, meetNameSel) }) {
+		if err := enterName(ctx, meetNameSel, name); err != nil {
+			return fail(ctx, "03_name_failed", err.Error())
+		}
+	} else {
+		log.Println("   no name box (signed in), continuing")
+	}
+
+	log.Println("[4/7] turning off mic and camera")
+	log.Printf("   mic off clicked: %v", clickSel(ctx, `button[aria-label*="Turn off microphone"]`))
+	log.Printf("   camera off clicked: %v", clickSel(ctx, `button[aria-label*="Turn off camera"]`))
+	shot(ctx, "04_prejoin")
+
+	log.Println("[5/7] clicking join")
+	var clicked string
+	if !waitFor(stop, 15*time.Second, func() bool {
+		if meetInLobby(ctx) || meetInCall(ctx) {
+			return true // the click already went through (the page changed, so its result was lost)
+		}
+		clicked = clickByText(ctx, "button", "Join now", "Ask to join")
+		return clicked != ""
+	}) {
+		return fail(ctx, "05_no_join_button", "could not find the join button")
+	}
+	log.Printf("   clicked %q", clicked)
+	return nil
+}
+
+// meetAnnounce posts a consent message in chat. Best effort: selectors change often.
+func meetAnnounce(ctx context.Context) {
 	if !clickSel(ctx, `button[aria-label*="Chat with everyone"]`) {
 		log.Println("   could not open chat panel (consent message not posted)")
 		return
@@ -272,6 +376,123 @@ func announce(ctx context.Context) {
 	}
 	time.Sleep(500 * time.Millisecond)
 	clickSel(ctx, `button[aria-label*="Close"]`)
+	log.Println("   consent message posted in chat")
+}
+
+// ---------- Microsoft Teams adapter ----------
+//
+// UNVERIFIED: these selectors are best guesses and have not been tested against live Teams.
+// When something fails, the log lists every button (with its data-tid) and input on the
+// page; use that output to correct the selectors below.
+
+const (
+	teamsNameSel   = `input[data-tid="prejoin-display-name-input"], input[placeholder*="name" i]`
+	teamsJoinSel   = `button[data-tid="prejoin-join-button"]`
+	teamsHangupSel = `button[data-tid="hangup-button"], #hangup-button`
+)
+
+func teamsPlatform() *platform {
+	return &platform{
+		name:     "Microsoft Teams",
+		match:    regexp.MustCompile(`^https://(teams\.microsoft\.com/(l/meetup-join|meet)/|teams\.live\.com/meet/)`),
+		prejoin:  teamsPrejoin,
+		inLobby:  teamsInLobby,
+		inCall:   teamsInCall,
+		blocked:  teamsBlocked,
+		announce: teamsAnnounce,
+		leave: func(ctx context.Context) bool {
+			return clickSel(ctx, teamsHangupSel)
+		},
+	}
+}
+
+func teamsInLobby(ctx context.Context) bool {
+	return pageMatches(ctx, `let you in soon|waiting for (someone|the organizer)|someone in the meeting should let you in|you.re in the lobby`)
+}
+
+func teamsInCall(ctx context.Context) bool {
+	return exists(ctx, teamsHangupSel) && !teamsInLobby(ctx)
+}
+
+func teamsBlocked(ctx context.Context) string {
+	return pageFind(ctx, `you.ve been denied|denied entry|can.t join|unable to join|meeting has ended|you.ve been removed|no longer available|couldn.t find that meeting`)
+}
+
+// teamsTurnOffDevices switches the camera and mic off on the pre-join screen and returns how many it clicked.
+func teamsTurnOffDevices(ctx context.Context) string {
+	return evalString(ctx, `(() => {
+		let n = 0;
+		for (const el of document.querySelectorAll('[role="switch"],[role="checkbox"],button')) {
+			const label = (el.getAttribute('aria-label') || el.innerText || '');
+			if (!/(camera|video|microphone|\bmic\b)/i.test(label)) continue;
+			const role = el.getAttribute('role');
+			if (role === 'switch' || role === 'checkbox') {
+				if (el.getAttribute('aria-checked') === 'true') { el.click(); n++; }
+			} else if (/(turn|switch).*off|mute/i.test(label) && !/unmute|turn on/i.test(label)) {
+				el.click(); n++;
+			}
+		}
+		return String(n);
+	})()`)
+}
+
+func teamsPrejoin(ctx, stop context.Context, name string) error {
+	log.Println("[3/7] getting past the 'open in app' page")
+	// The landing page offers "Continue on this browser" / "Join on the web instead".
+	// (Your browser may also show an "Open Microsoft Teams?" pop-up: choose Cancel.)
+	if !waitFor(stop, 30*time.Second, func() bool {
+		if exists(ctx, teamsNameSel) {
+			return true
+		}
+		if t := clickByText(ctx, `button, a, [role="button"]`,
+			"continue on this browser", "join on the web instead", "join on the web"); t != "" {
+			log.Printf("   clicked %q", t)
+			time.Sleep(3 * time.Second)
+		}
+		return false
+	}) {
+		return fail(ctx, "03_no_name_box",
+			"never reached the name box. The meeting may need sign-in, or Teams changed its page")
+	}
+
+	log.Println("[4/7] entering bot name")
+	if err := enterName(ctx, teamsNameSel, name); err != nil {
+		return fail(ctx, "04_name_failed", err.Error())
+	}
+
+	log.Println("[5/7] turning off mic and camera")
+	log.Printf("   devices switched off: %s", teamsTurnOffDevices(ctx))
+	shot(ctx, "05_prejoin")
+
+	log.Println("[6/7] clicking join")
+	if !waitFor(stop, 20*time.Second, func() bool {
+		if teamsInLobby(ctx) || teamsInCall(ctx) {
+			return true
+		}
+		if !clickSel(ctx, teamsJoinSel) {
+			clickByText(ctx, "button", "join now")
+		}
+		time.Sleep(3 * time.Second)
+		return teamsInLobby(ctx) || teamsInCall(ctx) || !exists(ctx, teamsJoinSel)
+	}) {
+		return fail(ctx, "06_no_join_button", "could not click the join button")
+	}
+	return nil
+}
+
+// teamsAnnounce posts a consent message in the meeting chat. Best effort.
+func teamsAnnounce(ctx context.Context) {
+	if !clickSel(ctx, `button[data-tid="chat-button"], button[aria-label^="Chat"], button[aria-label*="Show conversation"]`) {
+		log.Println("   could not open chat panel (consent message not posted)")
+		return
+	}
+	const box = `[data-tid="ckeditor"], div[role="textbox"]`
+	c, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	if err := chromedp.Run(c, chromedp.WaitVisible(box), chromedp.Click(box), chromedp.SendKeys(box, consentMsg+"\r")); err != nil {
+		log.Printf("   could not post consent message: %v", err)
+		return
+	}
 	log.Println("   consent message posted in chat")
 }
 
@@ -341,7 +562,7 @@ func analyzeAudio(wav string) {
 // run joins the meeting and records until it ends. stop is cancelled by Ctrl+C / SIGTERM.
 // The browser lives on context.Background() so we can still talk to the page
 // after stop fires and flush the last audio chunks cleanly.
-func run(stop context.Context, attach, url, name, outWav string, maxMin int) error {
+func run(stop context.Context, pf *platform, attach, url, name, outWav string, maxMin int) error {
 	if err := os.MkdirAll(debugDir, 0o755); err != nil {
 		return err
 	}
@@ -350,10 +571,10 @@ func run(stop context.Context, attach, url, name, outWav string, maxMin int) err
 	var allocCtx context.Context
 	var cancelAlloc context.CancelFunc
 	if attach != "" {
-		log.Printf("[1/7] attaching to Chrome at %s", attach)
+		log.Printf("[1/7] attaching to the browser at %s (%s)", attach, pf.name)
 		allocCtx, cancelAlloc = chromedp.NewRemoteAllocator(context.Background(), attach)
 	} else {
-		log.Println("[1/7] launching Chrome")
+		log.Printf("[1/7] launching Chrome (%s)", pf.name)
 		opts := append(chromedp.DefaultExecAllocatorOptions[:],
 			chromedp.Flag("headless", false),
 			chromedp.Flag("use-fake-ui-for-media-stream", true),             // auto-accept mic/cam prompt
@@ -412,57 +633,29 @@ func run(stop context.Context, attach, url, name, outWav string, maxMin int) err
 	if navErr != nil {
 		return fmt.Errorf("navigate failed after retries: %w", navErr)
 	}
-	time.Sleep(3 * time.Second) // let Meet's UI render
+	time.Sleep(3 * time.Second) // let the page render
 	shot(pg, "01_loaded")
 
-	if r := blocked(pg); r != "" {
-		return fail(pg, "01_blocked", "Meet shows: "+r)
+	if r := pf.blocked(pg); r != "" {
+		return fail(pg, "01_blocked", pf.name+" shows: "+r)
 	}
 
-	// Steps 3 to 5 only apply while the bot is still on the pre-join screen
-	if inMeeting(pg) || inLobby(pg) {
+	// Pre-join steps only apply while the bot is not yet in the meeting or the waiting room
+	if pf.inCall(pg) || pf.inLobby(pg) {
 		log.Println("already in the meeting or lobby, skipping the pre-join steps")
-	} else {
-		log.Println("[3/7] entering bot name")
-		hasName := waitFor(stop, 15*time.Second, func() bool {
-			return evalBool(pg, `!!document.querySelector('input[aria-label="Your name"]')`)
-		})
-		if hasName {
-			if err := enterName(pg, name); err != nil {
-				return fail(pg, "03_name_failed", err.Error())
-			}
-		} else {
-			log.Println("   no name box (signed in), continuing")
-		}
-
-		log.Println("[4/7] turning off mic and camera")
-		log.Printf("   mic off clicked: %v", clickSel(pg, `button[aria-label*="Turn off microphone"]`))
-		log.Printf("   camera off clicked: %v", clickSel(pg, `button[aria-label*="Turn off camera"]`))
-		shot(pg, "04_prejoin")
-
-		log.Println("[5/7] clicking join")
-		var clicked string
-		if !waitFor(stop, 15*time.Second, func() bool {
-			if inLobby(pg) || inMeeting(pg) {
-				return true // the click already went through (the page changed, so its result was lost)
-			}
-			clicked = clickButtonText(pg, "Join now", "Ask to join")
-			return clicked != ""
-		}) {
-			return fail(pg, "05_no_join_button", "could not find the join button")
-		}
-		log.Printf("   clicked %q", clicked)
+	} else if err := pf.prejoin(pg, stop, name); err != nil {
+		return err
 	}
 
-	log.Println("[6/7] waiting to be admitted (admit the bot from the host's Meet window)")
+	log.Println("[7/7] waiting to be admitted (admit the bot from the host's window)")
 	start := time.Now()
 	lastLog := time.Now()
 	admitted := waitFor(stop, lobbyTimeout, func() bool {
-		if inMeeting(pg) {
+		if pf.inCall(pg) {
 			return true
 		}
-		if r := blocked(pg); r != "" {
-			log.Printf("   Meet says: %s", r)
+		if r := pf.blocked(pg); r != "" {
+			log.Printf("   %s says: %s", pf.name, r)
 			return true // stop waiting; handled below
 		}
 		if time.Since(lastLog) > 10*time.Second {
@@ -471,23 +664,23 @@ func run(stop context.Context, attach, url, name, outWav string, maxMin int) err
 		}
 		return false
 	})
-	if !inMeeting(pg) {
+	if !pf.inCall(pg) {
 		if !admitted {
-			return fail(pg, "06_not_admitted", "stopped before being admitted (timeout or Ctrl+C)")
+			return fail(pg, "07_not_admitted", "stopped before being admitted (timeout or Ctrl+C)")
 		}
-		return fail(pg, "06_denied", "the host denied the bot or the call ended")
+		return fail(pg, "07_denied", "the host denied the bot or the call ended")
 	}
-	shot(pg, "06_joined")
+	shot(pg, "07_joined")
 
-	log.Println("[7/7] JOINED. Recording. Press Ctrl+C to stop.")
+	log.Println("JOINED. Recording. Press Ctrl+C to stop.")
 	var started bool
 	startErr := chromedp.Run(pg, chromedp.Evaluate(`window.__startRec()`, &started,
 		// treat the call as a user action so Chrome lets the audio engine start
 		func(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithUserGesture(true) }))
 	if startErr != nil || !started {
-		return fail(pg, "07_no_recorder", "could not start the in-page recorder (hook script did not load?)")
+		return fail(pg, "08_no_recorder", "could not start the in-page recorder (hook script did not load?)")
 	}
-	announce(pg)
+	pf.announce(pg)
 
 	// Stay until the meeting ends, the bot is removed, the time cap hits, or we get a stop signal
 	deadline := time.After(time.Duration(maxMin) * time.Minute)
@@ -504,9 +697,9 @@ loop:
 			log.Println("time cap reached, finishing up")
 			break loop
 		case <-tick.C:
-			if !inMeeting(pg) {
+			if !pf.inCall(pg) {
 				log.Println("meeting ended or bot was removed")
-				shot(pg, "07_left")
+				shot(pg, "09_left")
 				dumpText(pg)
 				break loop
 			}
@@ -525,8 +718,8 @@ loop:
 	var ok bool
 	_ = chromedp.Run(pg, chromedp.Evaluate(`window.__stopRec()`, &ok,
 		func(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithAwaitPromise(true) }))
-	if inMeeting(pg) {
-		log.Printf("left call: %v", clickSel(pg, `button[aria-label*="Leave call"]`))
+	if pf.inCall(pg) {
+		log.Printf("left call: %v", pf.leave(pg))
 	}
 	time.Sleep(500 * time.Millisecond)
 	cw.mu.Lock()
@@ -547,14 +740,18 @@ loop:
 }
 
 func main() {
-	attach := flag.String("attach", "", "attach to a running Chrome, e.g. http://127.0.0.1:9222 (default: launch Chrome)")
+	attach := flag.String("attach", "", "attach to a running Chrome/Edge, e.g. http://127.0.0.1:9222 (default: launch Chrome)")
 	out := flag.String("out", "meeting.wav", "output WAV file")
 	maxMin := flag.Int("max", 10, "stop after this many minutes (safety cap)")
 	flag.Parse()
 
 	args := flag.Args()
-	if len(args) < 1 || !meetURL.MatchString(args[0]) {
-		log.Fatal(`usage: go run ./cmd/record [-attach http://127.0.0.1:9222] [-out meeting.wav] [-max 10] "https://meet.google.com/abc-defg-hij" ["Bot Name"]`)
+	if len(args) < 1 {
+		log.Fatal(`usage: go run ./cmd/record [-attach http://127.0.0.1:9222] [-out meeting.wav] [-max 10] "<Meet or Teams link>" ["Bot Name"]`)
+	}
+	pf := detectPlatform(args[0])
+	if pf == nil {
+		log.Fatal("unsupported link: only Google Meet (meet.google.com) and Microsoft Teams (teams.microsoft.com / teams.live.com) links are supported")
 	}
 	name := "Techyz Notetaker"
 	if len(args) > 1 {
@@ -564,8 +761,8 @@ func main() {
 	stop, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	if err := run(stop, *attach, args[0], name, *out, *maxMin); err != nil {
+	if err := run(stop, pf, *attach, args[0], name, *out, *maxMin); err != nil {
 		log.Fatalf("FAILED: %v", err)
 	}
-	log.Println("Phase 2 run finished cleanly")
+	log.Println("run finished cleanly")
 }

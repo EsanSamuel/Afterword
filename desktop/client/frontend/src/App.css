@@ -568,10 +568,6 @@ nav {
     cursor: not-allowed;
 }
 
-.bot-provider.unavailable {
-    opacity: .62;
-}
-
 .bot-provider-icon {
     display: grid;
     flex: 0 0 36px;
@@ -614,10 +610,6 @@ nav {
     font-size: 10px;
     font-weight: 700;
     white-space: nowrap;
-}
-
-.bot-provider.unavailable .bot-provider-state {
-    color: var(--gray-400);
 }
 
 .bot-join-form {

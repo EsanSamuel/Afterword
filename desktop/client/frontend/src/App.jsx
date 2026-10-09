@@ -144,9 +144,10 @@ function AppShell() {
     const [apiOnline, setApiOnline] = useState(false);
     const [uploading, setUploading] = useState(false);
     const [meetUrl, setMeetUrl] = useState('');
+    const [teamsUrl, setTeamsUrl] = useState('');
     const [joinBotModalOpen, setJoinBotModalOpen] = useState(false);
     const [selectedBotProvider, setSelectedBotProvider] = useState('google-meet');
-    const [joiningMeet, setJoiningMeet] = useState(false);
+    const [joiningBot, setJoiningBot] = useState(false);
     const [notice, setNotice] = useState('');
     const [apiBaseUrl, setApiBaseUrl] = useState(getApiBaseUrl);
     const [workspaceName, setWorkspaceName] = useState(() => localStorage.getItem('afterword.workspaceName') || '');
@@ -455,20 +456,25 @@ function AppShell() {
         event.target.value = '';
     }
 
-    async function joinMeet(event) {
+    async function joinMeetingBot(event) {
         event.preventDefault();
-        const link = meetUrl.trim();
-        if (!link || joiningMeet) return;
+        const isTeams = selectedBotProvider === 'microsoft-teams';
+        const platformName = isTeams ? 'Microsoft Teams' : 'Google Meet';
+        const link = (isTeams ? teamsUrl : meetUrl).trim();
+        if (!link || joiningBot) return;
 
-        setJoiningMeet(true);
-        setNotice('Meet bot is joining and recording. This may take until the meeting ends...');
+        setJoiningBot(true);
+        setNotice(`${platformName} bot is joining and recording. This may take until the meeting ends...`);
         try {
-            const result = await api.recordings.joinMeet(link);
+            const result = isTeams
+                ? await api.recordings.joinTeams(link)
+                : await api.recordings.joinMeet(link);
             setApiOnline(true);
-            setJoiningMeet(false);
+            setJoiningBot(false);
             setJoinBotModalOpen(false);
-            setMeetUrl('');
-            setNotice('Meet recording captured. Transcription and AI processing are queued.');
+            if (isTeams) setTeamsUrl('');
+            else setMeetUrl('');
+            setNotice(`${platformName} recording captured. Transcription and AI processing are queued.`);
             try {
                 const meeting = normalizeMeeting(await api.meetings.get(result.meeting_id));
                 setMeetings((current) => [meeting, ...current.filter((item) => item.id !== meeting.id)]);
@@ -509,8 +515,8 @@ function AppShell() {
                 }
             }, 2000);
         } catch (error) {
-            setJoiningMeet(false);
-            setNotice(error instanceof Error ? `Could not record Google Meet: ${error.message}` : 'Could not record Google Meet.');
+            setJoiningBot(false);
+            setNotice(error instanceof Error ? `Could not record ${platformName}: ${error.message}` : `Could not record ${platformName}.`);
         }
     }
 
@@ -711,11 +717,13 @@ function AppShell() {
                 {joinBotModalOpen && <JoinBotModal
                     meetUrl={meetUrl}
                     onMeetUrlChange={setMeetUrl}
+                    teamsUrl={teamsUrl}
+                    onTeamsUrlChange={setTeamsUrl}
                     onClose={() => {
-                        if (!joiningMeet) setJoinBotModalOpen(false);
+                        if (!joiningBot) setJoinBotModalOpen(false);
                     }}
-                    onJoin={joinMeet}
-                    joining={joiningMeet}
+                    onJoin={joinMeetingBot}
+                    joining={joiningBot}
                     selectedProvider={selectedBotProvider}
                     onSelectProvider={setSelectedBotProvider}
                 />}
@@ -747,7 +755,7 @@ function MeetingCard({ meeting, index, onClick }) { return <button className={`m
 
 function MeetingLibrary({ meetings, query, setQuery, onOpenMeeting, onUpload, onRecord, onJoinWithBot, recording, recordingSeconds, onRefresh }) { return <><PageIntro eyebrow="MEETING LIBRARY" title="All meetings"><div className="intro-actions"><RecordingButton onRecord={onRecord} recording={recording} recordingSeconds={recordingSeconds} /><button className="record-button" onClick={onJoinWithBot}>Join with bot</button><button className="primary-button" onClick={onUpload}><span>+</span> Import recording</button></div></PageIntro><div className="library-toolbar"><div className="search-field"><span>⌕</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search meetings" /><kbd>⌘ F</kbd></div><div className="library-tools"><span className="result-count">{meetings.length} conversations</span><button className="refresh-button" onClick={onRefresh}>Refresh database</button></div></div><div className="library-list">{meetings.map((meeting) => <button className="library-row" key={meeting.id} onClick={() => onOpenMeeting(meeting.id)}><span className="row-date">{meeting.date || new Date(meeting.started_at).toLocaleDateString()}</span><span className="row-title"><strong>{meeting.title}</strong><small>{getSummaryExcerpt(meeting.summary) || 'No summary available yet.'}</small></span><span className="row-duration">{formatDuration(meeting.duration_seconds)}</span><span className="row-arrow">→</span></button>)}</div>{!meetings.length && <div className="empty-state large">No meetings match that search.</div>}</>; }
 
-function JoinBotModal({ meetUrl, onMeetUrlChange, onClose, onJoin, joining, selectedProvider, onSelectProvider }) {
+function JoinBotModal({ meetUrl, onMeetUrlChange, teamsUrl, onTeamsUrlChange, onClose, onJoin, joining, selectedProvider, onSelectProvider }) {
     function handleKeyDown(event) {
         if (event.key === 'Escape' && !joining) onClose();
     }
@@ -766,15 +774,20 @@ function JoinBotModal({ meetUrl, onMeetUrlChange, onClose, onJoin, joining, sele
                     <span className="bot-provider-copy"><strong>Google Meet</strong><small>Join and record with the Meet bot</small></span>
                     <span className="bot-provider-state">{selectedProvider === 'google-meet' ? 'Selected' : 'Available'}</span>
                 </button>
-                <button className="bot-provider unavailable" type="button" disabled aria-disabled="true">
+                <button className={`bot-provider ${selectedProvider === 'microsoft-teams' ? 'selected' : ''}`} type="button" onClick={() => onSelectProvider('microsoft-teams')} disabled={joining}>
                     <span className="bot-provider-icon teams-icon">T</span>
-                    <span className="bot-provider-copy"><strong>Microsoft Teams</strong><small>Teams bot integration is in progress</small></span>
-                    <span className="bot-provider-state">Coming soon</span>
+                    <span className="bot-provider-copy"><strong>Microsoft Teams</strong><small>Join and record with the Teams bot</small></span>
+                    <span className="bot-provider-state">{selectedProvider === 'microsoft-teams' ? 'Selected' : 'Available'}</span>
                 </button>
             </div>
             {selectedProvider === 'google-meet' && <form className="bot-join-form" onSubmit={onJoin}>
                 <label htmlFor="meet-url">Google Meet link</label>
                 <input id="meet-url" type="url" value={meetUrl} onChange={(event) => onMeetUrlChange(event.target.value)} placeholder="https://meet.google.com/abc-defg-hij" required disabled={joining} autoFocus />
+                <button className="primary-button" type="submit" disabled={joining}>{joining ? 'Joining and recording…' : 'Join and record'}</button>
+            </form>}
+            {selectedProvider === 'microsoft-teams' && <form className="bot-join-form" onSubmit={onJoin}>
+                <label htmlFor="teams-url">Microsoft Teams link</label>
+                <input id="teams-url" type="url" value={teamsUrl} onChange={(event) => onTeamsUrlChange(event.target.value)} placeholder="https://teams.microsoft.com/l/meetup-join/…" required disabled={joining} autoFocus />
                 <button className="primary-button" type="submit" disabled={joining}>{joining ? 'Joining and recording…' : 'Join and record'}</button>
             </form>}
             {joining && <p className="bot-modal-wait">The bot is working. Keep this window open until it has joined and finished recording.</p>}
