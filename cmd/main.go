@@ -66,7 +66,7 @@ func main() {
 	audioService := services.NewAudioService("", 5*time.Minute)
 	meetBotService := services.NewGoogleMeetBotService()
 	teamsBotService := services.NewTeamsBotService()
-	transcribeService := services.NewTranscribeService(llmService, vectorRepository, transcriptRepository)
+	transcribeService := services.NewTranscribeService(llmService, vectorRepository, transcriptRepository, cfg.Transcription)
 	meetingService := dbservices.NewMeetingService(meetingRepository)
 	transcriptService := dbservices.NewTranscriptService(transcriptRepository)
 	authService := dbservices.NewAuthService(dbPool, authRepository)
