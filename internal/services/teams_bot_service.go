@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 )
 
@@ -74,13 +73,18 @@ func (s *TeamsBotService) RunTeamsBot(ctx context.Context, repoRoot, outputPath,
 	}
 
 	command := os.Getenv("MEETBOT_EXECUTABLE")
-	args := []string{
-		"-attach", attachURL,
-		"-out", outputPath,
-		"-max", strconv.Itoa(maxMinutes),
+	args := buildRecorderArgs(
+		attachURL,
+		outputPath,
+		maxMinutes,
 		teamsURL,
 		botName,
-	}
+		os.Getenv("MEETBOT_HEADLESS") == "true",
+		os.Getenv("MEETBOT_BROWSER_PATH"),
+		os.Getenv("MEETBOT_BROWSER_PROFILE_DIR"),
+		os.Getenv("MEETBOT_RUN_ID"),
+		os.Getenv("MEETBOT_DEBUG_DIR"),
+	)
 	if command == "" {
 		command = "go"
 		args = append([]string{"run", "./meetbot/cmd/record"}, args...)
@@ -100,12 +104,11 @@ func (s *TeamsBotService) RunTeamsBot(ctx context.Context, repoRoot, outputPath,
 		profileDir = filepath.Join(os.TempDir(), "meetbot-profile")
 	}
 
-	openBrowserCmd := exec.Command(
-		browserPath,
-		"--remote-debugging-port=9222",
-		"--user-data-dir="+profileDir,
-		"--mute-audio",
-	)
+	launchArgs := []string{"--remote-debugging-port=9222", "--user-data-dir=" + profileDir, "--mute-audio"}
+	if os.Getenv("MEETBOT_HEADLESS") == "true" {
+		launchArgs = append(launchArgs, "--headless=new")
+	}
+	openBrowserCmd := exec.Command(browserPath, launchArgs...)
 	if err := openBrowserCmd.Start(); err != nil {
 		return fmt.Errorf("failed to open browser: %w", err)
 	}

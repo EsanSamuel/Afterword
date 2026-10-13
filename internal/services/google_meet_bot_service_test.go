@@ -1,6 +1,9 @@
 package services
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func TestGoogleMeetBotServiceValidateMeetURL(t *testing.T) {
 	service := NewGoogleMeetBotService()
@@ -40,5 +43,36 @@ func TestGoogleMeetBotServiceMeetCodeFromURL(t *testing.T) {
 	}
 	if got != "jkd-jkuo-wem" {
 		t.Fatalf("MeetCodeFromURL() = %q, want %q", got, "jkd-jkuo-wem")
+	}
+}
+
+func TestBuildRecorderArgsIncludesHeadlessAndBrowserConfig(t *testing.T) {
+	args := buildRecorderArgs(
+		"http://127.0.0.1:9222",
+		"/tmp/meeting.wav",
+		8,
+		"https://meet.google.com/jkd-jkuo-wem",
+		"Bot Name",
+		true,
+		"/tmp/chrome",
+		"/tmp/profile",
+		"run-123",
+		"/tmp/debug",
+	)
+
+	want := []string{
+		"-attach", "http://127.0.0.1:9222",
+		"-out", "/tmp/meeting.wav",
+		"-max", "8",
+		"-headless",
+		"-browser-path", "/tmp/chrome",
+		"-profile-dir", "/tmp/profile",
+		"-run-id", "run-123",
+		"-debug-dir", "/tmp/debug",
+		"https://meet.google.com/jkd-jkuo-wem",
+		"Bot Name",
+	}
+	if !reflect.DeepEqual(args, want) {
+		t.Fatalf("buildRecorderArgs() = %#v, want %#v", args, want)
 	}
 }
