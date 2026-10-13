@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -85,24 +86,25 @@ func (s *GoogleMeetBotService) RunMeetBot(ctx context.Context, repoRoot, outputP
 	}
 
 	command := os.Getenv("MEETBOT_EXECUTABLE")
-	args := []string{
-		"-attach", attachURL,
-		"-out", outputPath,
-		"-max", strconv.Itoa(maxMinutes),
+	args := buildRecorderArgs(
+		attachURL,
+		outputPath,
+		maxMinutes,
 		meetURL,
 		botName,
-	}
+		os.Getenv("MEETBOT_HEADLESS") == "true",
+		os.Getenv("MEETBOT_BROWSER_PATH"),
+		os.Getenv("MEETBOT_BROWSER_PROFILE_DIR"),
+		os.Getenv("MEETBOT_RUN_ID"),
+		os.Getenv("MEETBOT_DEBUG_DIR"),
+	)
 	if command == "" {
 		command = "go"
 		args = append([]string{"run", "./meetbot/cmd/record"}, args...)
 	}
 
-	browser_env_path := os.Getenv("MEETBOT_BROWSER_PATH")
-	browserPath := ""
-
-	if browser_env_path != "" {
-		browserPath = browser_env_path
-	} else {
+	browserPath := os.Getenv("MEETBOT_BROWSER_PATH")
+	if browserPath == "" {
 		var err error
 		browserPath, err = findBrowser()
 		if err != nil {
@@ -115,13 +117,11 @@ func (s *GoogleMeetBotService) RunMeetBot(ctx context.Context, repoRoot, outputP
 		profileDir = filepath.Join(os.TempDir(), "meetbot-profile")
 	}
 
-	openBrowserCmd := exec.Command(
-		browserPath,
-		"--remote-debugging-port=9222",
-		"--user-data-dir=" + profileDir,
-		"--mute-audio",
-	)
-
+	launchArgs := []string{"--remote-debugging-port=9222", "--user-data-dir=" + profileDir, "--mute-audio"}
+	if os.Getenv("MEETBOT_HEADLESS") == "true" {
+		launchArgs = append(launchArgs, "--headless=new")
+	}
+	openBrowserCmd := exec.Command(browserPath, launchArgs...)
 	if err := openBrowserCmd.Start(); err != nil {
 		return fmt.Errorf("failed to open browser: %w", err)
 	}
@@ -135,21 +135,46 @@ func (s *GoogleMeetBotService) RunMeetBot(ctx context.Context, repoRoot, outputP
 	return nil
 }
 
+func buildRecorderArgs(attachURL, outputPath string, maxMinutes int, meetURL, botName string, headless bool, browserPath, profileDir, runID, debugDir string) []string {
+	args := []string{"-attach", attachURL, "-out", outputPath, "-max", strconv.Itoa(maxMinutes)}
+	if headless {
+		args = append(args, "-headless")
+	}
+	if browserPath != "" {
+		args = append(args, "-browser-path", browserPath)
+	}
+	if profileDir != "" {
+		args = append(args, "-profile-dir", profileDir)
+	}
+	if runID != "" {
+		args = append(args, "-run-id", runID)
+	}
+	if debugDir != "" {
+		args = append(args, "-debug-dir", debugDir)
+	}
+	return append(args, meetURL, botName)
+}
+
 func findBrowser() (string, error) {
-	/*candidates := []string{
-		`C:\Program Files\Microsoft\Edge\Application\msedge.exe`,
-		`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
-		filepath.Join(os.Getenv("LOCALAPPDATA"), `Microsoft\Edge\Application\msedge.exe`),
-
-		`C:\Program Files\Google\Chrome\Application\chrome.exe`,
-		`C:\Program Files (x86)\Google\Chrome\Application\chrome.exe`,
-		filepath.Join(os.Getenv("LOCALAPPDATA"), `Google\Chrome\Application\chrome.exe`),
-	}*/
-
 	candidates := []string{"google-chrome", "chrome", "chromium", "chromium-browser", "msedge"}
-
-	for _, name := range candidates {
-		if path, err := exec.LookPath(name); err == nil {
+	if runtime.GOOS == "windows" {
+		candidates = append([]string{
+			filepath.Join(os.Getenv("PROGRAMFILES"), "Microsoft", "Edge", "Application", "msedge.exe"),
+			filepath.Join(os.Getenv("PROGRAMFILES(X86)"), "Microsoft", "Edge", "Application", "msedge.exe"),
+			filepath.Join(os.Getenv("LOCALAPPDATA"), "Microsoft", "Edge", "Application", "msedge.exe"),
+			filepath.Join(os.Getenv("PROGRAMFILES"), "Google", "Chrome", "Application", "chrome.exe"),
+			filepath.Join(os.Getenv("PROGRAMFILES(X86)"), "Google", "Chrome", "Application", "chrome.exe"),
+			filepath.Join(os.Getenv("LOCALAPPDATA"), "Google", "Chrome", "Application", "chrome.exe"),
+		}, candidates...)
+	}
+	for _, candidate := range candidates {
+		if candidate == "" {
+			continue
+		}
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate, nil
+		}
+		if path, err := exec.LookPath(candidate); err == nil {
 			return path, nil
 		}
 	}
