@@ -18,6 +18,7 @@ type Querier interface {
 	CreateMeeting(ctx context.Context, arg CreateMeetingParams) (Meeting, error)
 	CreateMeetingActionItem(ctx context.Context, arg CreateMeetingActionItemParams) (MeetingActionItem, error)
 	CreateMeetingDecision(ctx context.Context, arg CreateMeetingDecisionParams) (MeetingDecision, error)
+	CreateMeetingParticipant(ctx context.Context, arg CreateMeetingParticipantParams) (MeetingParticipant, error)
 	CreateMeetingWithStatus(ctx context.Context, arg CreateMeetingWithStatusParams) (Meeting, error)
 	CreateOrganization(ctx context.Context, arg CreateOrganizationParams) (Organization, error)
 	CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error)
@@ -32,6 +33,8 @@ type Querier interface {
 	DeleteMeetingActionItems(ctx context.Context, meetingID pgtype.UUID) error
 	DeleteMeetingDecision(ctx context.Context, id pgtype.UUID) error
 	DeleteMeetingDecisions(ctx context.Context, meetingID pgtype.UUID) error
+	DeleteMeetingParticipant(ctx context.Context, id pgtype.UUID) error
+	DeleteMeetingParticipants(ctx context.Context, meetingID pgtype.UUID) error
 	DeleteSession(ctx context.Context, tokenHash string) error
 	DeleteTranscriptSegment(ctx context.Context, id pgtype.UUID) error
 	DeleteTranscriptSegmentsByMeeting(ctx context.Context, meetingID pgtype.UUID) error
@@ -39,6 +42,7 @@ type Querier interface {
 	GetMeeting(ctx context.Context, id pgtype.UUID) (Meeting, error)
 	GetMeetingActionItem(ctx context.Context, id pgtype.UUID) (MeetingActionItem, error)
 	GetMeetingDecision(ctx context.Context, id pgtype.UUID) (MeetingDecision, error)
+	GetMeetingParticipant(ctx context.Context, id pgtype.UUID) (MeetingParticipant, error)
 	GetMeetingProcessingStatus(ctx context.Context, id pgtype.UUID) (GetMeetingProcessingStatusRow, error)
 	GetSessionUser(ctx context.Context, tokenHash string) (GetSessionUserRow, error)
 	GetTranscriptSegment(ctx context.Context, id pgtype.UUID) (TranscriptSegment, error)
@@ -49,6 +53,7 @@ type Querier interface {
 	ListIncompleteActionItems(ctx context.Context, meetingID pgtype.UUID) ([]MeetingActionItem, error)
 	ListMeetingActionItems(ctx context.Context, meetingID pgtype.UUID) ([]MeetingActionItem, error)
 	ListMeetingDecisions(ctx context.Context, meetingID pgtype.UUID) ([]MeetingDecision, error)
+	ListMeetingParticipants(ctx context.Context, meetingID pgtype.UUID) ([]MeetingParticipant, error)
 	ListMeetings(ctx context.Context, organizationID pgtype.UUID) ([]Meeting, error)
 	ListMeetingsWithDecisionsAndActionItems(ctx context.Context) ([]ListMeetingsWithDecisionsAndActionItemsRow, error)
 	ListOrganizationMembers(ctx context.Context, organizationID pgtype.UUID) ([]ListOrganizationMembersRow, error)

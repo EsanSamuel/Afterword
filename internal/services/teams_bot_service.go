@@ -104,7 +104,22 @@ func (s *TeamsBotService) RunTeamsBot(ctx context.Context, repoRoot, outputPath,
 		profileDir = filepath.Join(os.TempDir(), "meetbot-profile")
 	}
 
-	launchArgs := []string{"--remote-debugging-port=9222", "--user-data-dir=" + profileDir, "--mute-audio"}
+	launchArgs := []string{
+		"--remote-debugging-port=9222",
+		"--user-data-dir=" + profileDir,
+		"--mute-audio",
+		"--no-sandbox",
+		"--disable-dev-shm-usage",
+		"--ignore-gpu-blocklist",
+		"--enable-webgl",
+		"--disable-blink-features=AutomationControlled",
+		"--disable-features=ExternalProtocolDialog",
+		"--window-size=1280,720",
+		"--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+		"--autoplay-policy=no-user-gesture-required",
+		"--use-fake-ui-for-media-stream",
+		"--use-fake-device-for-media-stream",
+	}
 	if os.Getenv("MEETBOT_HEADLESS") == "true" {
 		launchArgs = append(launchArgs, "--headless=new")
 	}

@@ -13,6 +13,8 @@ summaries/*
 !summaries/.gitkeep
 audio/*
 !audio/.gitkeep
+debug/*
+!debug/.gitkeep
 
 # Database & local sqlite files
 *.db

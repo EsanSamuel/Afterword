@@ -491,6 +491,99 @@ func (h *MeetingHandler) GetMeetingProgress(c *gin.Context) {
 	})
 }
 
+// ---- Participants ----
+
+type createMeetingParticipantRequest struct {
+	Name  string `json:"name" binding:"required"`
+	Email string `json:"email"`
+	Role  string `json:"role"`
+}
+
+func (h *MeetingHandler) CreateMeetingParticipant(c *gin.Context) {
+	meetingID, ok := parseUUID(c, "id")
+	if !ok {
+		return
+	}
+
+	var req createMeetingParticipantRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	role := req.Role
+	if role == "" {
+		role = "participant"
+	}
+
+	participant, err := h.svc.CreateMeetingParticipant(c.Request.Context(), repository.MeetingParticipant{
+		MeetingID: meetingID,
+		Name:      req.Name,
+		Email:     req.Email,
+		Role:      role,
+		JoinedAt:  time.Now(),
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusCreated, participant)
+}
+
+func (h *MeetingHandler) GetMeetingParticipant(c *gin.Context) {
+	id, ok := parseUUID(c, "id")
+	if !ok {
+		return
+	}
+
+	participant, err := h.svc.GetMeetingParticipant(c.Request.Context(), id)
+	if err != nil {
+		respondNotFoundOrError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, participant)
+}
+
+func (h *MeetingHandler) ListMeetingParticipants(c *gin.Context) {
+	meetingID, ok := parseUUID(c, "id")
+	if !ok {
+		return
+	}
+
+	participants, err := h.svc.ListMeetingParticipants(c.Request.Context(), meetingID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, participants)
+}
+
+func (h *MeetingHandler) DeleteMeetingParticipant(c *gin.Context) {
+	id, ok := parseUUID(c, "id")
+	if !ok {
+		return
+	}
+
+	if err := h.svc.DeleteMeetingParticipant(c.Request.Context(), id); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (h *MeetingHandler) DeleteMeetingParticipants(c *gin.Context) {
+	meetingID, ok := parseUUID(c, "id")
+	if !ok {
+		return
+	}
+
+	if err := h.svc.DeleteMeetingParticipants(c.Request.Context(), meetingID); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
 // ---- helpers ----
 
 func parseUUID(c *gin.Context, param string) (uuid.UUID, bool) {

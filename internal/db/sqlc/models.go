@@ -104,6 +104,17 @@ type MeetingDecision struct {
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 }
 
+type MeetingParticipant struct {
+	ID        pgtype.UUID        `json:"id"`
+	MeetingID pgtype.UUID        `json:"meeting_id"`
+	Name      string             `json:"name"`
+	Email     pgtype.Text        `json:"email"`
+	Role      string             `json:"role"`
+	JoinedAt  pgtype.Timestamptz `json:"joined_at"`
+	LeftAt    pgtype.Timestamptz `json:"left_at"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
 type Organization struct {
 	ID        pgtype.UUID        `json:"id"`
 	Name      string             `json:"name"`

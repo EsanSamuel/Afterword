@@ -117,3 +117,25 @@ func (s *MeetingService) DeleteMeetingActionItem(ctx context.Context, id uuid.UU
 func (s *MeetingService) DeleteMeetingActionItems(ctx context.Context, meetingID uuid.UUID) error {
 	return s.repo.DeleteMeetingActionItems(ctx, meetingID)
 }
+
+// ---- Participants ----
+
+func (s *MeetingService) CreateMeetingParticipant(ctx context.Context, p repository.MeetingParticipant) (repository.MeetingParticipant, error) {
+	return s.repo.CreateMeetingParticipant(ctx, p)
+}
+
+func (s *MeetingService) GetMeetingParticipant(ctx context.Context, id uuid.UUID) (repository.MeetingParticipant, error) {
+	return s.repo.GetMeetingParticipant(ctx, id)
+}
+
+func (s *MeetingService) ListMeetingParticipants(ctx context.Context, meetingID uuid.UUID) ([]repository.MeetingParticipant, error) {
+	return s.repo.ListMeetingParticipants(ctx, meetingID)
+}
+
+func (s *MeetingService) DeleteMeetingParticipant(ctx context.Context, id uuid.UUID) error {
+	return s.repo.DeleteMeetingParticipant(ctx, id)
+}
+
+func (s *MeetingService) DeleteMeetingParticipants(ctx context.Context, meetingID uuid.UUID) error {
+	return s.repo.DeleteMeetingParticipants(ctx, meetingID)
+}

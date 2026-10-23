@@ -94,5 +94,12 @@ func New(
 	protected.PUT("/transcript-segments/:id", transcriptHandler.UpdateTranscriptSegment)
 	protected.DELETE("/transcript-segments/:id", transcriptHandler.DeleteTranscriptSegment)
 
+	// participant routes
+	protected.POST("/meetings/:id/participants", meetingHandler.CreateMeetingParticipant)
+	protected.GET("/meetings/:id/participants", meetingHandler.ListMeetingParticipants)
+	protected.DELETE("/meetings/:id/participants", meetingHandler.DeleteMeetingParticipants)
+	protected.GET("/participants/:id", meetingHandler.GetMeetingParticipant)
+	protected.DELETE("/participants/:id", meetingHandler.DeleteMeetingParticipant)
+
 	return router
 }

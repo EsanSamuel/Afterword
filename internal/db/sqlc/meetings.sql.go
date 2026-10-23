@@ -880,3 +880,133 @@ func (q *Queries) UpdateMeetingSummary(ctx context.Context, arg UpdateMeetingSum
 	)
 	return i, err
 }
+
+const createMeetingParticipant = `-- name: CreateMeetingParticipant :one
+INSERT INTO
+    meeting_participants (meeting_id, name, email, role, joined_at, left_at)
+VALUES
+    ($1, $2, $3, $4, $5, $6)
+RETURNING
+    id, meeting_id, name, email, role, joined_at, left_at, created_at
+`
+
+type CreateMeetingParticipantParams struct {
+	MeetingID pgtype.UUID        `json:"meeting_id"`
+	Name      string             `json:"name"`
+	Email     pgtype.Text        `json:"email"`
+	Role      string             `json:"role"`
+	JoinedAt  pgtype.Timestamptz `json:"joined_at"`
+	LeftAt    pgtype.Timestamptz `json:"left_at"`
+}
+
+func (q *Queries) CreateMeetingParticipant(ctx context.Context, arg CreateMeetingParticipantParams) (MeetingParticipant, error) {
+	row := q.db.QueryRow(ctx, createMeetingParticipant,
+		arg.MeetingID,
+		arg.Name,
+		arg.Email,
+		arg.Role,
+		arg.JoinedAt,
+		arg.LeftAt,
+	)
+	var i MeetingParticipant
+	err := row.Scan(
+		&i.ID,
+		&i.MeetingID,
+		&i.Name,
+		&i.Email,
+		&i.Role,
+		&i.JoinedAt,
+		&i.LeftAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getMeetingParticipant = `-- name: GetMeetingParticipant :one
+SELECT
+    id, meeting_id, name, email, role, joined_at, left_at, created_at
+FROM
+    meeting_participants
+WHERE
+    id = $1
+LIMIT
+    1
+`
+
+func (q *Queries) GetMeetingParticipant(ctx context.Context, id pgtype.UUID) (MeetingParticipant, error) {
+	row := q.db.QueryRow(ctx, getMeetingParticipant, id)
+	var i MeetingParticipant
+	err := row.Scan(
+		&i.ID,
+		&i.MeetingID,
+		&i.Name,
+		&i.Email,
+		&i.Role,
+		&i.JoinedAt,
+		&i.LeftAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const listMeetingParticipants = `-- name: ListMeetingParticipants :many
+SELECT
+    id, meeting_id, name, email, role, joined_at, left_at, created_at
+FROM
+    meeting_participants
+WHERE
+    meeting_id = $1
+ORDER BY
+    joined_at ASC, name ASC
+`
+
+func (q *Queries) ListMeetingParticipants(ctx context.Context, meetingID pgtype.UUID) ([]MeetingParticipant, error) {
+	rows, err := q.db.Query(ctx, listMeetingParticipants, meetingID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MeetingParticipant{}
+	for rows.Next() {
+		var i MeetingParticipant
+		if err := rows.Scan(
+			&i.ID,
+			&i.MeetingID,
+			&i.Name,
+			&i.Email,
+			&i.Role,
+			&i.JoinedAt,
+			&i.LeftAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const deleteMeetingParticipant = `-- name: DeleteMeetingParticipant :exec
+DELETE FROM meeting_participants
+WHERE
+    id = $1
+`
+
+func (q *Queries) DeleteMeetingParticipant(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteMeetingParticipant, id)
+	return err
+}
+
+const deleteMeetingParticipants = `-- name: DeleteMeetingParticipants :exec
+DELETE FROM meeting_participants
+WHERE
+    meeting_id = $1
+`
+
+func (q *Queries) DeleteMeetingParticipants(ctx context.Context, meetingID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteMeetingParticipants, meetingID)
+	return err
+}

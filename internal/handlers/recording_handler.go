@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -321,6 +322,7 @@ func (handler *RecordingHandler) MeetingBotRecording(c *gin.Context) {
 	outputPath := filepath.Join(recordingsDir, "meet-"+meetingID.String()+".wav")
 	defer os.Remove(outputPath)
 	defer os.Remove(outputPath + ".webm")
+	// defer os.Remove(outputPath + ".participants.json")
 
 	startedAt := time.Now()
 	if err := handler.meetBot.RunMeetBot(c.Request.Context(), repoRoot, outputPath, meetURL, request.BotName, request.MaxMinutes); err != nil {
@@ -365,6 +367,9 @@ func (handler *RecordingHandler) MeetingBotRecording(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("creating meeting: %v", err)})
 		return
 	}
+
+	// Ingest participants from the bot's sidecar JSON
+	handler.ingestParticipants(c, outputPath, meeting.ID)
 
 	taskInfo, err := handler.jobManager.EnqueueMeetingProcess(c.Request.Context(), jobs.MeetingProcessPayload{
 		MeetingID:        meeting.ID,
@@ -446,6 +451,7 @@ func (handler *RecordingHandler) TeamsBotRecording(c *gin.Context) {
 	outputPath := filepath.Join(recordingsDir, "teams-"+meetingID.String()+".wav")
 	defer os.Remove(outputPath)
 	defer os.Remove(outputPath + ".webm")
+	defer os.Remove(outputPath + ".participants.json")
 
 	startedAt := time.Now()
 	if err := handler.teamsBot.RunTeamsBot(c.Request.Context(), repoRoot, outputPath, teamsURL, request.BotName, request.MaxMinutes); err != nil {
@@ -484,6 +490,9 @@ func (handler *RecordingHandler) TeamsBotRecording(c *gin.Context) {
 		return
 	}
 
+	// Ingest participants from the bot's sidecar JSON
+	handler.ingestParticipants(c, outputPath, meeting.ID)
+
 	taskInfo, err := handler.jobManager.EnqueueMeetingProcess(c.Request.Context(), jobs.MeetingProcessPayload{
 		MeetingID:        meeting.ID,
 		AudioPath:        audio.Path,
@@ -506,4 +515,54 @@ func (handler *RecordingHandler) TeamsBotRecording(c *gin.Context) {
 		"duration_seconds":    audio.Duration.Seconds(),
 		"message":             "Teams recording captured and queued for transcription and summarization",
 	})
+}
+
+type botParticipantRecord struct {
+	Name     string `json:"name"`
+	Role     string `json:"role"`
+	JoinedAt string `json:"joined_at"`
+	LeftAt   string `json:"left_at,omitempty"`
+}
+
+func (handler *RecordingHandler) ingestParticipants(c *gin.Context, outputPath string, meetingID uuid.UUID) {
+	sidecarPath := outputPath + ".participants.json"
+	data, err := os.ReadFile(sidecarPath)
+	if err != nil {
+		return
+	}
+
+	var participants []botParticipantRecord
+	if err := json.Unmarshal(data, &participants); err != nil {
+		return
+	}
+
+	for _, p := range participants {
+		name := strings.TrimSpace(p.Name)
+		if name == "" {
+			continue
+		}
+		joinedAt := time.Now()
+		if p.JoinedAt != "" {
+			if t, err := time.Parse(time.RFC3339, p.JoinedAt); err == nil {
+				joinedAt = t
+			}
+		}
+		var leftAt time.Time
+		if p.LeftAt != "" {
+			if t, err := time.Parse(time.RFC3339, p.LeftAt); err == nil {
+				leftAt = t
+			}
+		}
+		role := strings.TrimSpace(p.Role)
+		if role == "" {
+			role = "participant"
+		}
+		_, _ = handler.meetings.CreateMeetingParticipant(c.Request.Context(), repository.MeetingParticipant{
+			MeetingID: meetingID,
+			Name:      name,
+			Role:      role,
+			JoinedAt:  joinedAt,
+			LeftAt:    leftAt,
+		})
+	}
 }
