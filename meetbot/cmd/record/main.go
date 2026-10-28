@@ -62,7 +62,7 @@ type RecorderConfig struct {
 const (
 	defaultBotName    = "Techyz Notetaker"
 	defaultOutputWAV  = "meeting.wav"
-	defaultMaxMinutes = 10
+	defaultMaxMinutes = 60
 	defaultLobbyMin   = 10
 	defaultDebugDir   = "debug"
 	bindingName       = "__sendChunk"
@@ -226,15 +226,15 @@ func writeParticipantsJSON(path string, participants []Participant) error {
 // platform holds everything that differs between meeting sites.
 // The recorder in run() is shared and never changes.
 type platform struct {
-	name              string
-	match             *regexp.Regexp
-	prejoin           func(ctx, stop context.Context, name string) error // get from the link to "join requested"
-	inLobby           func(ctx context.Context) bool                     // waiting for the host to admit us
-	inCall            func(ctx context.Context) bool                     // really inside the meeting
-	blocked           func(ctx context.Context) string                   // non-empty if refused / meeting over
-	announce          func(ctx context.Context)                          // post the recording notice in chat
-	leave             func(ctx context.Context) bool
-	scrapeParticipants func(ctx context.Context) []string                // returns current participant names
+	name               string
+	match              *regexp.Regexp
+	prejoin            func(ctx, stop context.Context, name string) error // get from the link to "join requested"
+	inLobby            func(ctx context.Context) bool                     // waiting for the host to admit us
+	inCall             func(ctx context.Context) bool                     // really inside the meeting
+	blocked            func(ctx context.Context) string                   // non-empty if refused / meeting over
+	announce           func(ctx context.Context)                          // post the recording notice in chat
+	leave              func(ctx context.Context) bool
+	scrapeParticipants func(ctx context.Context) []string // returns current participant names
 }
 
 func detectPlatform(url string) *platform {

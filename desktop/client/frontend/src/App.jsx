@@ -148,24 +148,52 @@ function SummaryContent({ summary }) {
 
 // -----------------------------------------------------------------------------
 
+function getInitialTheme() {
+    try {
+        const saved = localStorage.getItem('afterword.theme');
+        if (saved === 'dark' || saved === 'light') return saved;
+        if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+            return 'dark';
+        }
+    } catch {
+        // storage or matchMedia unavailable
+    }
+    return 'light';
+}
+
 // Top-level export: gate the whole app behind a session before anything
 // that talks to protected routes gets a chance to render.
 export default function App() {
+    const [theme, setTheme] = useState(getInitialTheme);
+
+    useEffect(() => {
+        document.documentElement.setAttribute('data-theme', theme);
+        try {
+            localStorage.setItem('afterword.theme', theme);
+        } catch {
+            // ignore
+        }
+    }, [theme]);
+
+    function toggleTheme() {
+        setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+    }
+
     return (
         <AuthProvider>
-            <AuthGate />
+            <AuthGate theme={theme} toggleTheme={toggleTheme} setTheme={setTheme} />
         </AuthProvider>
     );
 }
 
-function AuthGate() {
+function AuthGate({ theme, toggleTheme, setTheme }) {
     const { status } = useAuth();
     if (status === 'loading') return <div className="auth-loading">Loading…</div>;
-    if (status === 'unauthenticated') return <Login />;
-    return <AppShell />;
+    if (status === 'unauthenticated') return <Login theme={theme} toggleTheme={toggleTheme} />;
+    return <AppShell theme={theme} toggleTheme={toggleTheme} setTheme={setTheme} />;
 }
 
-function AppShell() {
+function AppShell({ theme, toggleTheme, setTheme }) {
     const { user, logout } = useAuth();
     const [view, setView] = useState('overview');
     const [meetings, setMeetings] = useState([]);
@@ -755,16 +783,47 @@ function AppShell() {
                 <div className="brand"><span className="brand-mark">T</span><span>Techyz</span></div>
                 <div className="workspace-label">PERSONAL WORKSPACE</div>
                 <nav>{navItems.map((item) => <button className={`nav-item ${view === item.id || (view === 'detail' && item.id === 'meetings') ? 'active' : ''}`} key={item.id} onClick={() => setView(item.id)}><span className="nav-glyph">{item.glyph}</span>{item.label}</button>)}</nav>
-                <div className="sidebar-bottom"><div className="status-line"><span className={`status-dot ${apiOnline ? 'online' : ''}`}></span>{apiOnline ? 'Service connected' : 'Backend unavailable'}</div><div className="profile"><span>{(user?.name || workspaceName) ? (user?.name || workspaceName).slice(0, 2).toUpperCase() : 'LW'}</span><div><strong>{user?.name || workspaceName || 'Local workspace'}</strong><small>{user?.email || (workspaceName ? 'Local profile' : 'No account required')}</small></div><button className="logout-button" onClick={logout}>LOG OUT</button></div></div>
+                <div className="sidebar-bottom">
+                    <div className="status-line">
+                        <span className={`status-dot ${apiOnline ? 'online' : ''}`}></span>
+                        {apiOnline ? 'Service connected' : 'Backend unavailable'}
+                    </div>
+                    <div className="profile">
+                        <span>{(user?.name || workspaceName) ? (user?.name || workspaceName).slice(0, 2).toUpperCase() : 'LW'}</span>
+                        <div>
+                            <strong title={user?.name || workspaceName || 'Local workspace'}>
+                                {user?.name || workspaceName || 'Local workspace'}
+                            </strong>
+                            <small title={user?.email || (workspaceName ? 'Local profile' : 'No account required')}>
+                                {user?.email || (workspaceName ? 'Local profile' : 'No account required')}
+                            </small>
+                        </div>
+                        <button className="logout-button" onClick={logout}>LOG OUT</button>
+                    </div>
+                </div>
             </aside>
             <main className="main-content">
-                <header className="topbar"><div className="breadcrumbs">Local workspace <span>/</span> {view === 'detail' ? selectedMeeting?.title : view === 'overview' ? 'Overview' : view === 'actions' ? 'Action items' : view === 'settings' ? 'Settings' : 'Meetings'}</div><div className="topbar-actions"><button className="icon-button" aria-label="Search">⌕</button><button className="keyboard-hint">Ctrl K</button></div></header>
+                <header className="topbar">
+                    <div className="breadcrumbs">{user.organization ? user.organization : 'Local workspace'} <span>/</span> {view === 'detail' ? selectedMeeting?.title : view === 'overview' ? 'Overview' : view === 'actions' ? 'Action items' : view === 'settings' ? 'Settings' : 'Meetings'}</div>
+                    <div className="topbar-actions">
+                        <button
+                            className="theme-toggle-btn"
+                            onClick={toggleTheme}
+                            aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                            title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                        >
+                            {theme === 'dark' ? '☀️' : '🌙'}
+                        </button>
+                        <button className="icon-button" aria-label="Search">⌕</button>
+                        <button className="keyboard-hint">Ctrl K</button>
+                    </div>
+                </header>
                 {notice && <div className="notice">{notice}<button onClick={() => setNotice('')}>Dismiss</button></div>}
                 <div className="page-wrap">
                     {view === 'overview' && <Overview meetings={meetings} openActions={openActions} onOpenMeeting={openMeeting} onUpload={() => fileInput.current?.click()} onRecord={toggleRecording} onJoinWithBot={() => setJoinBotModalOpen(true)} recording={recording} recordingSeconds={recordingSeconds} workspaceName={user?.name || workspaceName} />}
                     {view === 'meetings' && <MeetingLibrary meetings={filteredMeetings} query={query} setQuery={setQuery} onOpenMeeting={openMeeting} onUpload={() => fileInput.current?.click()} onRecord={toggleRecording} onJoinWithBot={() => setJoinBotModalOpen(true)} recording={recording} recordingSeconds={recordingSeconds} onRefresh={loadMeetingsFromDatabase} />}
                     {view === 'actions' && <ActionView items={actionItems} onToggle={toggleAction} onOpenMeeting={openMeeting} />}
-                    {view === 'settings' && <Settings apiBaseUrl={apiBaseUrl} apiOnline={apiOnline} workspaceName={workspaceName} onSaveApiBaseUrl={saveApiBaseUrl} onSaveWorkspaceName={saveWorkspaceName} audioDevices={audioDevices} microphoneDeviceId={microphoneDeviceId} onSaveMicrophoneDevice={saveMicrophoneDevice} />}
+                    {view === 'settings' && <Settings apiBaseUrl={apiBaseUrl} apiOnline={apiOnline} workspaceName={workspaceName} onSaveApiBaseUrl={saveApiBaseUrl} onSaveWorkspaceName={saveWorkspaceName} audioDevices={audioDevices} microphoneDeviceId={microphoneDeviceId} onSaveMicrophoneDevice={saveMicrophoneDevice} theme={theme} onSaveTheme={setTheme} />}
                     {view === 'detail' && selectedMeeting && <>
                         <MeetingAudio meeting={selectedMeeting} />
                         <MeetingDetail
@@ -904,8 +963,62 @@ function SpeakerEditor({ meeting, onSave }) {
         setDraft(Object.fromEntries(speakers.map((speaker) => [speaker.id, speaker.label])));
     }, [meeting.id, meeting.transcript]);
 
+    const participants = meeting.participants || [];
+
+    function handleParticipantSelect(speakerId, participantName) {
+        if (!participantName) return;
+        setDraft((current) => ({ ...current, [speakerId]: participantName }));
+    }
+
     if (!speakers.length) return null;
-    return <section className="panel speaker-panel"><div className="panel-heading"><div><div className="eyebrow">SPEAKER MANAGEMENT</div><h3>Rename speakers</h3></div><span className="subtle-label">IDs stay stable</span></div><p className="settings-copy">Names change how speakers are displayed; backend speaker identifiers remain unchanged.</p>{speakers.map((speaker) => <label className="speaker-field" key={speaker.id}><span>{speaker.id}</span><input value={draft[speaker.id] || ''} onChange={(event) => setDraft((current) => ({ ...current, [speaker.id]: event.target.value }))} /></label>)}<button className="primary-button" onClick={() => onSave(meeting.id, Object.fromEntries(Object.entries(draft).map(([id, name]) => [id, name.trim() || id])))}>Save speaker names</button></section>;
+    return (
+        <section className="panel speaker-panel">
+            <div className="panel-heading">
+                <div>
+                    <div className="eyebrow">SPEAKER MANAGEMENT</div>
+                    <h3>Rename speakers</h3>
+                </div>
+                <span className="subtle-label">IDs stay stable</span>
+            </div>
+            <p className="settings-copy">
+                Names change how speakers are displayed; backend speaker identifiers remain unchanged.
+                {participants.length > 0 && ' Use the dropdown to quickly assign a participant, or type a custom name.'}
+            </p>
+            {speakers.map((speaker) => (
+                <div className="speaker-field" key={speaker.id}>
+                    <span className="speaker-id-label">{speaker.id}</span>
+                    <div className="speaker-assign-controls">
+                        {participants.length > 0 && (
+                            <select
+                                className="speaker-participant-select"
+                                value={participants.find((p) => p.name === draft[speaker.id])?.name || ''}
+                                onChange={(e) => handleParticipantSelect(speaker.id, e.target.value)}
+                            >
+                                <option value="">— Assign participant —</option>
+                                {participants.map((p) => (
+                                    <option key={p.id || p.name} value={p.name}>
+                                        {p.name}{p.role ? ` (${p.role})` : ''}
+                                    </option>
+                                ))}
+                            </select>
+                        )}
+                        <input
+                            className="speaker-name-input"
+                            value={draft[speaker.id] || ''}
+                            placeholder="Custom name…"
+                            onChange={(event) => setDraft((current) => ({ ...current, [speaker.id]: event.target.value }))}
+                        />
+                    </div>
+                </div>
+            ))}
+            <button
+                className="primary-button"
+                onClick={() => onSave(meeting.id, Object.fromEntries(Object.entries(draft).map(([id, name]) => [id, name.trim() || id])))}
+            >
+                Save speaker names
+            </button>
+        </section>
+    );
 }
 
 function MeetingAudio({ meeting }) {
@@ -1225,12 +1338,43 @@ function OrganizationMembers() {
     </section>;
 }
 
-function Settings({ apiBaseUrl, apiOnline, workspaceName, onSaveApiBaseUrl, onSaveWorkspaceName, audioDevices, microphoneDeviceId, onSaveMicrophoneDevice }) {
+function Settings({ apiBaseUrl, apiOnline, workspaceName, onSaveApiBaseUrl, onSaveWorkspaceName, audioDevices, microphoneDeviceId, onSaveMicrophoneDevice, theme, onSaveTheme }) {
     const [draftUrl, setDraftUrl] = useState(apiBaseUrl);
     const [draftName, setDraftName] = useState(workspaceName);
     return <>
         <PageIntro eyebrow="APPLICATION SETTINGS" title="Settings" />
         <div className="settings-grid">
+            <section className="panel settings-panel">
+                <div className="eyebrow">APPEARANCE</div>
+                <h3>Theme preference</h3>
+                <p className="settings-copy">
+                    Choose your interface appearance. You can also quickly toggle between light and dark anytime using the sun/moon button in the top navigation bar.
+                </p>
+                <div className="theme-options">
+                    <button
+                        type="button"
+                        className={`theme-option-btn ${theme === 'light' ? 'active' : ''}`}
+                        onClick={() => onSaveTheme('light')}
+                    >
+                        <span className="theme-option-icon">☀️</span>
+                        <div>
+                            <strong>Light mode</strong>
+                            <small>Clean daylight palette</small>
+                        </div>
+                    </button>
+                    <button
+                        type="button"
+                        className={`theme-option-btn ${theme === 'dark' ? 'active' : ''}`}
+                        onClick={() => onSaveTheme('dark')}
+                    >
+                        <span className="theme-option-icon">🌙</span>
+                        <div>
+                            <strong>Dark mode</strong>
+                            <small>Sleek midnight palette</small>
+                        </div>
+                    </button>
+                </div>
+            </section>
             <section className="panel settings-panel"><div className="eyebrow">LOCAL PROFILE</div><h3>Workspace identity</h3><p className="settings-copy">Optional. This name stays on this computer and is only used for the greeting and local workspace label.</p><label className="settings-label" htmlFor="workspace-name">Your name</label><input id="workspace-name" className="settings-input" value={draftName} onChange={(event) => setDraftName(event.target.value)} placeholder="Leave blank for a private workspace" /><button className="primary-button" onClick={() => onSaveWorkspaceName(draftName)}>Save local name</button></section><section className="panel settings-panel"><div className="eyebrow">BACKEND</div><h3>Connection</h3><p className="settings-copy">The desktop app sends recordings and meeting queries to your configured local service.</p><label className="settings-label" htmlFor="api-url">API base URL</label><input id="api-url" className="settings-input" value={draftUrl} onChange={(event) => setDraftUrl(event.target.value)} /><div className="connection-state"><span className={`status-dot ${apiOnline ? 'online' : ''}`}></span>{apiOnline ? 'Connected' : 'Unavailable'}<span className="connection-url">{apiBaseUrl}</span></div><button className="primary-button" onClick={() => onSaveApiBaseUrl(draftUrl)}>Save and test connection</button></section>
             <section className="panel settings-panel">
                 <div className="eyebrow">AUDIO INPUT</div>

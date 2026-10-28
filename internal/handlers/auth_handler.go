@@ -174,8 +174,10 @@ func (h *AuthHandler) Me(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"user": user,
-		"role": user.Role,
+		"user":            user,
+		"role":            user.Role,
+		"organization":    user.OrganizationName,
+		"organization_id": user.OrganizationID,
 	})
 }
 

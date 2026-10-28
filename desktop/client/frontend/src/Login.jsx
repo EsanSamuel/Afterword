@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useAuth } from './AuthContext';
 
-export default function Login() {
+export default function Login({ theme, toggleTheme }) {
     const { login, setupOrganization, acceptInvitation } = useAuth();
     const params = new URLSearchParams(window.location.search);
     const inviteToken = params.get('invite');
@@ -59,7 +59,20 @@ export default function Login() {
     return (
         <div className="auth-shell">
             <div className="auth-card">
-                <div className="brand"><span className="brand-mark">T</span><span>Techyz</span></div>
+                <div className="auth-header">
+                    <div className="brand"><span className="brand-mark">T</span><span>Techyz</span></div>
+                    {toggleTheme && (
+                        <button
+                            type="button"
+                            className="theme-toggle-btn"
+                            onClick={toggleTheme}
+                            aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                            title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                        >
+                            {theme === 'dark' ? '☀️' : '🌙'}
+                        </button>
+                    )}
+                </div>
                 {mode !== 'accept' && (
                     <div className="auth-tabs">
                         <button type="button" className={mode === 'login' ? 'active' : ''} onClick={() => setMode('login')}>Log in</button>

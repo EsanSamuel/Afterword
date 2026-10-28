@@ -60,16 +60,18 @@ func main() {
 	meetingRepository := repository.NewMeetingRepository(dbPool)
 	transcriptRepository := repository.NewTranscriptRepository(dbPool)
 	vectorRepository := repository.NewVectorRepository(dbPool)
+	speakerRepository := repository.NewSpeakerRepository(dbPool)
 
 	// services
 	fileService := services.NewFileService(storageDir, maxSize)
 	audioService := services.NewAudioService("", 5*time.Minute)
 	meetBotService := services.NewGoogleMeetBotService()
 	teamsBotService := services.NewTeamsBotService()
-	transcribeService := services.NewTranscribeService(llmService, vectorRepository, transcriptRepository, cfg.Transcription)
+	transcribeService := services.NewTranscribeService(llmService, vectorRepository, transcriptRepository, meetingRepository, speakerRepository, cfg.Transcription)
 	meetingService := dbservices.NewMeetingService(meetingRepository)
 	transcriptService := dbservices.NewTranscriptService(transcriptRepository)
 	authService := dbservices.NewAuthService(dbPool, authRepository)
+	//speakerService := dbservices.NewSpeakerService(speakerRepository)
 
 	// background asynchronous processing via Asynq & Redis
 	jobManager := jobs.NewJobManager(cfg, transcribeService, meetingService, transcriptService, LOGGER)
@@ -91,3 +93,5 @@ func main() {
 		panic(err)
 	}
 }
+
+// migrate -path internal/db/migrations -database "env" up

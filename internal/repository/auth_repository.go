@@ -57,12 +57,13 @@ type Invitation struct {
 }
 
 type AuthenticatedUser struct {
-	UserID         uuid.UUID `json:"user_id"`
-	Email          string    `json:"email"`
-	Name           string    `json:"name"`
-	IsActive       bool      `json:"is_active"`
-	OrganizationID uuid.UUID `json:"organization_id"`
-	Role           string    `json:"role"`
+	UserID           uuid.UUID `json:"user_id"`
+	Email            string    `json:"email"`
+	Name             string    `json:"name"`
+	IsActive         bool      `json:"is_active"`
+	OrganizationID   uuid.UUID `json:"organization_id"`
+	OrganizationName string    `json:"organization_name"`
+	Role             string    `json:"role"`
 }
 
 type CreateOrganizationParams struct {
@@ -268,12 +269,13 @@ func (r *authRepository) GetUserOrganization(ctx context.Context, userID uuid.UU
 	}
 
 	return AuthenticatedUser{
-		UserID:         uuid.UUID(user.UserID.Bytes),
-		Email:          user.Email,
-		Name:           user.Name,
-		IsActive:       user.IsActive,
-		OrganizationID: uuid.UUID(user.OrganizationID.Bytes),
-		Role:           string(user.Role),
+		UserID:           uuid.UUID(user.UserID.Bytes),
+		Email:            user.Email,
+		Name:             user.Name,
+		IsActive:         user.IsActive,
+		OrganizationID:   uuid.UUID(user.OrganizationID.Bytes),
+		OrganizationName: user.OrganizationName,
+		Role:             string(user.Role),
 	}, nil
 }
 
@@ -348,12 +350,13 @@ func (r *authRepository) GetSessionUser(ctx context.Context, tokenHash string) (
 	}
 
 	return AuthenticatedUser{
-		UserID:         uuid.UUID(user.UserID.Bytes),
-		Email:          user.Email,
-		Name:           user.Name,
-		IsActive:       user.IsActive,
-		OrganizationID: uuid.UUID(user.OrganizationID.Bytes),
-		Role:           string(user.Role),
+		UserID:           uuid.UUID(user.UserID.Bytes),
+		Email:            user.Email,
+		Name:             user.Name,
+		IsActive:         user.IsActive,
+		OrganizationID:   uuid.UUID(user.OrganizationID.Bytes),
+		OrganizationName: user.OrganizationName,
+		Role:             string(user.Role),
 	}, nil
 }
 
