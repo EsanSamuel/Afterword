@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"example.com/internal/config"
 	"example.com/internal/diarization"
@@ -153,6 +154,7 @@ type TranscribeService interface {
 	UpdateSpeakers(ctx context.Context, meetingID uuid.UUID, speakers map[string]string) error
 	GenerateVoiceEmbedding(ctx context.Context, voiceAudioPath string, diarizationLabel string, speakerName string, meetingID uuid.UUID, automaticNaming bool) error
 	ExtractSpeakerAudio(meetingID uuid.UUID, automaticNaming bool) error
+	IngestParticipants(ctx context.Context, meetingID uuid.UUID, name string) error
 	SummaryAllSummaryChunks(summaries []string) (string, error)
 	ChatWithTranscript(ctx context.Context, meetingID uuid.UUID, query string) (string, error)
 	GenerateTranscriptFromLocalFile(ctx context.Context, meetingID uuid.UUID) ([]MergedSegment, error)
@@ -1258,6 +1260,22 @@ func (s *transcribeService) GenerateVoiceEmbedding(
 	if len(matches) > 0 && matches[0].CosineDistance <= maxCosineDistance {
 		profileID = matches[0].SpeakerProfileID
 		matchStatus = "suggested"
+
+		if isValidDisplayName(speakerName) {
+			s.speakerRepo.UpdateSpeakerProfileName(
+				ctx,
+				repository.UpdateSpeakerProfileNameParams{
+					ID:             profileID,
+					OrganizationID: organizationID,
+					DisplayName:    optionalSpeakerName(speakerName),
+				},
+			)
+
+			// Create Participants for the meeting.
+			if err := s.IngestParticipants(ctx, meetingID, speakerName); err != nil {
+				return err
+			}
+		}
 	} else {
 		// Create a new profile when no suitable match exists.
 		profile, err := s.speakerRepo.CreateSpeakerProfile(
@@ -1269,6 +1287,12 @@ func (s *transcribeService) GenerateVoiceEmbedding(
 		)
 		if err != nil {
 			return fmt.Errorf("create speaker profile: %w", err)
+		}
+		// Create Participants for the meeting.
+		if isValidDisplayName(speakerName) {
+			if err := s.IngestParticipants(ctx, meetingID, speakerName); err != nil {
+				return err
+			}
 		}
 
 		profileID = profile.ID
@@ -1330,10 +1354,65 @@ func (s *transcribeService) GenerateVoiceEmbedding(
 				return fmt.Errorf("update transcript speaker names: %w", err)
 			}
 		}
+
+		// Create Participants for the meeting.
+		if isValidDisplayName(*profile.DisplayName) {
+			if err := s.IngestParticipants(ctx, meetingID, *profile.DisplayName); err != nil {
+				return err
+			}
+		}
 		fmt.Println("Naming Automatically successfull!")
 	}
 
 	return nil
+}
+
+func (s *transcribeService) IngestParticipants(
+	ctx context.Context,
+	meetingID uuid.UUID,
+	name string,
+) error {
+	participants, err := s.meetingRepo.ListMeetingParticipants(ctx, meetingID)
+	if err != nil {
+		return fmt.Errorf("list meeting participants: %w", err)
+	}
+
+	for _, participant := range participants {
+		if participant.Name == name {
+			fmt.Printf("Participant already exists: %s\n", name)
+			return nil
+		}
+	}
+
+	_, err = s.meetingRepo.CreateMeetingParticipant(
+		ctx,
+		repository.MeetingParticipant{
+			MeetingID: meetingID,
+			Name:      name,
+			Role:      "participant",
+			JoinedAt:  time.Now(),
+		},
+	)
+	if err != nil {
+		return fmt.Errorf("create meeting participant: %w", err)
+	}
+
+	return nil
+}
+
+func isValidDisplayName(name string) bool {
+	name = strings.TrimSpace(name)
+
+	if name == "" {
+		return false
+	}
+
+	// Diarization labels are not real display names.
+	if strings.HasPrefix(name, "SPEAKER_") {
+		return false
+	}
+
+	return true
 }
 
 func optionalSpeakerName(name string) *string {
