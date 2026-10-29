@@ -106,7 +106,8 @@ func (s *GoogleMeetBotService) RunMeetBot(ctx context.Context, repoRoot, outputP
 		args = append([]string{"run", "./meetbot/cmd/record"}, args...)
 	}
 
-	browserPath := os.Getenv("MEETBOT_BROWSER_PATH")
+	//browserPath := os.Getenv("MEETBOT_BROWSER_PATH")
+	browserPath := ""
 	if browserPath == "" {
 		var err error
 		browserPath, err = findBrowser()
@@ -115,9 +116,13 @@ func (s *GoogleMeetBotService) RunMeetBot(ctx context.Context, repoRoot, outputP
 		}
 	}
 
-	profileDir := os.Getenv("MEETBOT_BROWSER_PROFILE_DIR")
-	if profileDir == "" {
-		profileDir = filepath.Join(os.TempDir(), "meetbot-profile")
+	//profileDir := os.Getenv("MEETBOT_BROWSER_PROFILE_DIR")
+	profileDir, err := os.MkdirTemp(
+		os.TempDir(),
+		"meetbot-profile-*",
+	)
+	if err != nil {
+		return fmt.Errorf("create fresh browser profile: %w", err)
 	}
 
 	launchArgs := []string{
@@ -175,12 +180,12 @@ func findBrowser() (string, error) {
 	candidates := []string{"google-chrome", "chrome", "chromium", "chromium-browser", "msedge"}
 	if runtime.GOOS == "windows" {
 		candidates = append([]string{
-			filepath.Join(os.Getenv("PROGRAMFILES"), "Microsoft", "Edge", "Application", "msedge.exe"),
-			filepath.Join(os.Getenv("PROGRAMFILES(X86)"), "Microsoft", "Edge", "Application", "msedge.exe"),
-			filepath.Join(os.Getenv("LOCALAPPDATA"), "Microsoft", "Edge", "Application", "msedge.exe"),
 			filepath.Join(os.Getenv("PROGRAMFILES"), "Google", "Chrome", "Application", "chrome.exe"),
 			filepath.Join(os.Getenv("PROGRAMFILES(X86)"), "Google", "Chrome", "Application", "chrome.exe"),
 			filepath.Join(os.Getenv("LOCALAPPDATA"), "Google", "Chrome", "Application", "chrome.exe"),
+			filepath.Join(os.Getenv("PROGRAMFILES"), "Microsoft", "Edge", "Application", "msedge.exe"),
+			filepath.Join(os.Getenv("PROGRAMFILES(X86)"), "Microsoft", "Edge", "Application", "msedge.exe"),
+			filepath.Join(os.Getenv("LOCALAPPDATA"), "Microsoft", "Edge", "Application", "msedge.exe"),
 		}, candidates...)
 	}
 	for _, candidate := range candidates {

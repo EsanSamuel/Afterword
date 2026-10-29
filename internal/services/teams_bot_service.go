@@ -90,7 +90,8 @@ func (s *TeamsBotService) RunTeamsBot(ctx context.Context, repoRoot, outputPath,
 		args = append([]string{"run", "./meetbot/cmd/record"}, args...)
 	}
 
-	browserPath := os.Getenv("MEETBOT_BROWSER_PATH")
+	//browserPath := os.Getenv("MEETBOT_BROWSER_PATH")
+	browserPath := ""
 	if browserPath == "" {
 		var err error
 		browserPath, err = findBrowser()
@@ -99,14 +100,23 @@ func (s *TeamsBotService) RunTeamsBot(ctx context.Context, repoRoot, outputPath,
 		}
 	}
 
-	profileDir := os.Getenv("MEETBOT_BROWSER_PROFILE_DIR")
-	if profileDir == "" {
-		profileDir = filepath.Join(os.TempDir(), "meetbot-profile")
+	//profileDir := os.Getenv("MEETBOT_BROWSER_PROFILE_DIR")
+	profileDir, err := os.MkdirTemp(
+		os.TempDir(),
+		"meetbot-profile-*",
+	)
+	if err != nil {
+		return fmt.Errorf("create fresh browser profile: %w", err)
 	}
 
+	fmt.Println("Using fresh browser profile:", profileDir)
 	launchArgs := []string{
 		"--remote-debugging-port=9222",
 		"--user-data-dir=" + profileDir,
+		"--inprivate",    // no implicit sign-in with the Windows account
+		"--disable-sync", // never sync the profile
+		"--no-first-run",
+		"--no-default-browser-check",
 		"--mute-audio",
 		"--no-sandbox",
 		"--disable-dev-shm-usage",
@@ -115,7 +125,6 @@ func (s *TeamsBotService) RunTeamsBot(ctx context.Context, repoRoot, outputPath,
 		"--disable-blink-features=AutomationControlled",
 		"--disable-features=ExternalProtocolDialog",
 		"--window-size=1280,720",
-		"--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
 		"--autoplay-policy=no-user-gesture-required",
 		"--use-fake-ui-for-media-stream",
 		"--use-fake-device-for-media-stream",
