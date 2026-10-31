@@ -203,6 +203,7 @@ function AppShell({ theme, toggleTheme, setTheme }) {
     const [uploading, setUploading] = useState(false);
     const [meetUrl, setMeetUrl] = useState('');
     const [teamsUrl, setTeamsUrl] = useState('');
+    const [zoomUrl, setZoomUrl] = useState('');
     const [joinBotModalOpen, setJoinBotModalOpen] = useState(false);
     const [selectedBotProvider, setSelectedBotProvider] = useState('google-meet');
     const [joiningBot, setJoiningBot] = useState(false);
@@ -556,21 +557,32 @@ function AppShell({ theme, toggleTheme, setTheme }) {
 
     async function joinMeetingBot(event) {
         event.preventDefault();
-        const isTeams = selectedBotProvider === 'microsoft-teams';
-        const platformName = isTeams ? 'Microsoft Teams' : 'Google Meet';
-        const link = (isTeams ? teamsUrl : meetUrl).trim();
+        const platformNames = {
+            'google-meet': 'Google Meet',
+            'microsoft-teams': 'Microsoft Teams',
+            zoom: 'Zoom',
+        };
+        const platformName = platformNames[selectedBotProvider];
+        const link = ({
+            'google-meet': meetUrl,
+            'microsoft-teams': teamsUrl,
+            zoom: zoomUrl,
+        })[selectedBotProvider].trim();
         if (!link || joiningBot) return;
 
         setJoiningBot(true);
         setNotice(`${platformName} bot is joining and recording. This may take until the meeting ends...`);
         try {
-            const result = isTeams
-                ? await api.recordings.joinTeams(link)
-                : await api.recordings.joinMeet(link);
+            const result = await ({
+                'google-meet': () => api.recordings.joinMeet(link),
+                'microsoft-teams': () => api.recordings.joinTeams(link),
+                zoom: () => api.recordings.joinZoom(link),
+            })[selectedBotProvider]();
             setApiOnline(true);
             setJoiningBot(false);
             setJoinBotModalOpen(false);
-            if (isTeams) setTeamsUrl('');
+            if (selectedBotProvider === 'microsoft-teams') setTeamsUrl('');
+            else if (selectedBotProvider === 'zoom') setZoomUrl('');
             else setMeetUrl('');
             setNotice(`${platformName} recording captured. Transcription and AI processing are queued.`);
             try {
@@ -852,6 +864,8 @@ function AppShell({ theme, toggleTheme, setTheme }) {
                     onMeetUrlChange={setMeetUrl}
                     teamsUrl={teamsUrl}
                     onTeamsUrlChange={setTeamsUrl}
+                    zoomUrl={zoomUrl}
+                    onZoomUrlChange={setZoomUrl}
                     onClose={() => {
                         if (!joiningBot) setJoinBotModalOpen(false);
                     }}
@@ -909,7 +923,7 @@ function MeetingCard({ meeting, index, onClick }) {
 
 function MeetingLibrary({ meetings, query, setQuery, onOpenMeeting, onUpload, onRecord, onJoinWithBot, recording, recordingSeconds, onRefresh }) { return <><PageIntro eyebrow="MEETING LIBRARY" title="All meetings"><div className="intro-actions"><RecordingButton onRecord={onRecord} recording={recording} recordingSeconds={recordingSeconds} /><button className="record-button" onClick={onJoinWithBot}>Join with bot</button><button className="primary-button" onClick={onUpload}><span>+</span> Import recording</button></div></PageIntro><div className="library-toolbar"><div className="search-field"><span>⌕</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search meetings" /><kbd>⌘ F</kbd></div><div className="library-tools"><span className="result-count">{meetings.length} conversations</span><button className="refresh-button" onClick={onRefresh}>Refresh database</button></div></div><div className="library-list">{meetings.map((meeting) => <button className="library-row" key={meeting.id} onClick={() => onOpenMeeting(meeting.id)}><span className="row-date">{meeting.date || new Date(meeting.started_at).toLocaleDateString()}</span><span className="row-title"><strong>{meeting.title}</strong><small>{getSummaryExcerpt(meeting.summary) || 'No summary available yet.'}</small></span><span className="row-duration">{formatDuration(meeting.duration_seconds)}{meeting.participants?.length > 0 && <small className="row-participants-count"> · {meeting.participants.length} attendee{meeting.participants.length === 1 ? '' : 's'}</small>}</span><span className="row-arrow">→</span></button>)}</div>{!meetings.length && <div className="empty-state large">No meetings match that search.</div>}</>; }
 
-function JoinBotModal({ meetUrl, onMeetUrlChange, teamsUrl, onTeamsUrlChange, onClose, onJoin, joining, selectedProvider, onSelectProvider }) {
+function JoinBotModal({ meetUrl, onMeetUrlChange, teamsUrl, onTeamsUrlChange, zoomUrl, onZoomUrlChange, onClose, onJoin, joining, selectedProvider, onSelectProvider }) {
     function handleKeyDown(event) {
         if (event.key === 'Escape' && !joining) onClose();
     }
@@ -933,6 +947,11 @@ function JoinBotModal({ meetUrl, onMeetUrlChange, teamsUrl, onTeamsUrlChange, on
                     <span className="bot-provider-copy"><strong>Microsoft Teams</strong><small>Join and record with the Teams bot</small></span>
                     <span className="bot-provider-state">{selectedProvider === 'microsoft-teams' ? 'Selected' : 'Available'}</span>
                 </button>
+                <button className={`bot-provider ${selectedProvider === 'zoom' ? 'selected' : ''}`} type="button" onClick={() => onSelectProvider('zoom')} disabled={joining}>
+                    <span className="bot-provider-icon zoom-icon">Z</span>
+                    <span className="bot-provider-copy"><strong>Zoom</strong><small>Join and record with the Zoom bot</small></span>
+                    <span className="bot-provider-state">{selectedProvider === 'zoom' ? 'Selected' : 'Available'}</span>
+                </button>
             </div>
             {selectedProvider === 'google-meet' && <form className="bot-join-form" onSubmit={onJoin}>
                 <label htmlFor="meet-url">Google Meet link</label>
@@ -942,6 +961,11 @@ function JoinBotModal({ meetUrl, onMeetUrlChange, teamsUrl, onTeamsUrlChange, on
             {selectedProvider === 'microsoft-teams' && <form className="bot-join-form" onSubmit={onJoin}>
                 <label htmlFor="teams-url">Microsoft Teams link</label>
                 <input id="teams-url" type="url" value={teamsUrl} onChange={(event) => onTeamsUrlChange(event.target.value)} placeholder="https://teams.microsoft.com/l/meetup-join/…" required disabled={joining} autoFocus />
+                <button className="primary-button" type="submit" disabled={joining}>{joining ? 'Joining and recording…' : 'Join and record'}</button>
+            </form>}
+            {selectedProvider === 'zoom' && <form className="bot-join-form" onSubmit={onJoin}>
+                <label htmlFor="zoom-url">Zoom meeting link</label>
+                <input id="zoom-url" type="url" value={zoomUrl} onChange={(event) => onZoomUrlChange(event.target.value)} placeholder="https://zoom.us/j/123456789" required disabled={joining} autoFocus />
                 <button className="primary-button" type="submit" disabled={joining}>{joining ? 'Joining and recording…' : 'Join and record'}</button>
             </form>}
             {joining && <p className="bot-modal-wait">The bot is working. Keep this window open until it has joined and finished recording.</p>}

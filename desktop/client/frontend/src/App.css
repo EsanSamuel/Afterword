@@ -605,6 +605,11 @@ nav {
     color: #6264a7;
 }
 
+.zoom-icon {
+    background: #e7f2ff;
+    color: #2d8cff;
+}
+
 .bot-provider-copy {
     display: grid;
     flex: 1;
@@ -3660,4 +3665,3 @@ body,
 [data-theme="dark"] .theme-option-btn small {
     color: #94a3b8;
 }
-

@@ -49,6 +49,8 @@ export const api = {
             request('/api/v1/recordings/meet', jsonRequest('POST', { meet_url: meetUrl, ...options })),
         joinTeams: (teamsUrl, options = {}) =>
             request('/api/v1/recordings/teams', jsonRequest('POST', { teams_url: teamsUrl, ...options })),
+        joinZoom: (zoomUrl, options = {}) =>
+            request('/api/v1/recordings/zoom', jsonRequest('POST', { zoom_url: zoomUrl, ...options })),
         upload: (file) => {
             const form = new FormData();
             form.append('recording', file);

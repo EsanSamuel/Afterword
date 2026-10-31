@@ -1,17 +1,16 @@
-# Google Meet Bot Architecture
+# Meeting Bot Architecture
 
-This document describes the Google Meet capture flow, from the frontend provider
+This document describes the meeting bot capture flow, from the frontend provider
 modal through browser automation and into the shared meeting-processing pipeline.
 For the rest of the application architecture, see the repository
 [architecture document](../architecture.md).
 
 ## Scope and current support
 
-Google Meet is the only meeting-platform bot currently implemented. The frontend
-offers Google Meet as an available provider and Microsoft Teams as "Coming soon";
-there is no Teams capture service or endpoint yet.
+Google Meet, Microsoft Teams, and Zoom are supported through platform-specific
+browser adapters in the shared recorder.
 
-The bot joins a Meet call as a named participant, posts a best-effort recording
+The bot joins a meeting as a named participant, posts a best-effort recording
 notice in the call chat, records incoming participant audio, and passes the
 resulting WAV to the existing transcription and summarization pipeline.
 
@@ -20,15 +19,15 @@ resulting WAV to the existing transcription and summarization pipeline.
 ```mermaid
 flowchart LR
     User --> UI["React frontend<br/>Join with bot modal"]
-    UI -->|"POST /api/v1/recordings/meet"| Gin["Authenticated Gin route"]
-    Gin --> Handler["RecordingHandler.MeetingBotRecording"]
-    Handler --> MeetService["GoogleMeetBotService"]
+    UI -->|"POST /api/v1/recordings/{meet,teams,zoom}"| Gin["Authenticated Gin route"]
+    Gin --> Handler["RecordingHandler platform handler"]
+    Handler --> MeetService["Meeting bot service"]
     MeetService --> Browser["Chrome or Edge<br/>remote debugging :9222"]
     MeetService --> CLI["meetbot/cmd/record"]
-    CLI --> Meet["Google Meet"]
+    CLI --> Meet["Google Meet / Teams / Zoom"]
     CLI --> WebM["Temporary WebM audio"]
     CLI --> FFmpeg["ffmpeg"]
-    FFmpeg --> WAV["Meet capture WAV"]
+    FFmpeg --> WAV["Captured meeting WAV"]
     Handler --> AudioService["AudioService"]
     AudioService --> Normalized["audio/<uuid>.wav<br/>mono, 16 kHz"]
     Handler --> DB["PostgreSQL meeting record"]
@@ -40,13 +39,13 @@ flowchart LR
 
 ## Capture request lifecycle
 
-1. The user opens **Join with bot**, chooses Google Meet, enters a meeting URL,
-   and submits it. The modal remains open while the request is capturing the
-   meeting. Microsoft Teams is displayed as unavailable.
+1. The user opens **Join with bot**, chooses Google Meet, Microsoft Teams, or
+   Zoom, enters a meeting URL, and submits it. The modal remains open while the
+   request is capturing the meeting.
 2. The frontend sends an authenticated JSON request:
 
    ```http
-   POST /api/v1/recordings/meet
+   POST /api/v1/recordings/{meet,teams,zoom}
    Content-Type: application/json
    Cookie: session=...
    ```
@@ -61,13 +60,19 @@ flowchart LR
 
    `meet_url` is required. `bot_name` defaults to `Techyz Notetaker`.
    `max_minutes` defaults to 10 and must be between 1 and 1440.
+   Microsoft Teams requests use `/recordings/teams` and `teams_url`; Zoom
+   requests use `/recordings/zoom` and `zoom_url`. Zoom accepts HTTPS meeting
+   links on `zoom.us` or `zoom.com` and their subdomains, and normalizes them
+   to the direct `app.zoom.us` web-client URL so the recorder can inspect the
+   meeting page rather than Zoom's outer iframe.
 3. The handler validates the URL, reads the authenticated user's organization,
    locates the repository (or uses `MEETBOT_DIR`), and prepares a uniquely named
    temporary WAV path under `RECORDINGS_DIR` (default `recordings/`).
-4. `GoogleMeetBotService` locates and starts Chrome or Edge with remote
+4. The platform bot service locates and starts Chrome or Edge with remote
    debugging enabled on port 9222, then runs `meetbot/cmd/record` with the
-   validated link, bot name, output path, and time limit. The recorder attaches
-   to that browser using Chrome DevTools Protocol through `chromedp`.
+   validated link, bot name, output path, and time limit. The recorder detects
+   the platform from the URL and attaches to that browser using Chrome DevTools
+   Protocol through `chromedp`.
 5. The handler standardizes the captured audio through `AudioService` and
    FFmpeg. The normalized audio is mono, 16 kHz WAV stored at
    `audio/<uuid>.wav`. The temporary capture WAV and WebM are removed when the
@@ -87,17 +92,17 @@ cancelled. The asynchronous processing phase begins only after capture succeeds.
 ## Recorder internals
 
 `meetbot/cmd/record` installs an initialization script into each new page before
-Meet loads. That script wraps `RTCPeerConnection`, collects incoming audio
+the meeting client loads. That script wraps `RTCPeerConnection`, collects incoming audio
 tracks, mixes them through the Web Audio API, and records the mixed stream with
 `MediaRecorder`. Audio chunks are transferred to the Go process through a
 Chrome runtime binding and written to a temporary WebM file.
 
 The recorder then:
 
-1. Opens the supplied Meet URL and checks for known blocked/ended states.
-2. Enters the configured guest name when Meet shows a name field.
-3. Attempts to disable the bot's microphone and camera, then clicks **Join now**
-   or **Ask to join**.
+1. Opens the supplied meeting URL and checks for known blocked/ended states.
+2. Selects the web client when prompted and enters the configured guest name
+   when the platform shows a name field.
+3. Attempts to disable the bot's microphone and camera, then joins the call.
 4. Waits for admission. The lobby wait has a fixed 10-minute timeout.
 5. Starts recording after confirming the bot is in the meeting and attempts to
    post a notice in chat that the meeting is being recorded and transcribed.
@@ -106,13 +111,14 @@ The recorder then:
 7. Converts WebM to mono 16 kHz WAV using the `ffmpeg` executable on `PATH`.
 
 Screenshots and diagnostics are written to the recorder's `debug/` directory.
-The chat notice is best-effort because Google Meet's UI selectors may change.
+The chat notice is best-effort because meeting platform UI selectors may change.
 
 ## Service and configuration
 
-The backend initializes `GoogleMeetBotService` in `cmd/main.go` and injects it
-into `RecordingHandler`. The service owns URL validation, Meet-code extraction,
-repository discovery, browser startup, and invocation of the recorder process.
+The backend initializes the platform bot services in `cmd/main.go` and injects
+them into `RecordingHandler`. Each service owns URL validation and meeting ID
+extraction where applicable, repository discovery, browser startup, and
+invocation of the recorder process.
 The HTTP handler coordinates organization scoping, files, meeting persistence,
 and processing-job enqueueing.
 
@@ -124,12 +130,11 @@ and processing-job enqueueing.
 | `MEETBOT_EXECUTABLE` | `go` | Executable used instead of `go run` for the recorder |
 | `WHISPER_MODEL_PATH` | Empty | Model path included in the queued processing job |
 
-The current service locates Chrome or Edge by checking standard Windows install
-locations, then starts the browser with `--remote-debugging-port=9222`,
-`--user-data-dir=C:\meetbot-profile`, and `--mute-audio`. The service currently
-does not configure those browser paths, profile, or port through environment
-variables. `MEETBOT_ATTACH_URL` should therefore point at the browser endpoint
-started on port 9222 when using the backend-managed launch flow.
+The services locate Chrome or Edge by checking standard Windows install
+locations, then start the browser with `--remote-debugging-port=9222`, a fresh
+temporary browser profile, and `--mute-audio`. `MEETBOT_ATTACH_URL` should point
+at the browser endpoint started on port 9222 when using the backend-managed
+launch flow.
 
 Requirements for capture:
 
@@ -143,8 +148,8 @@ Requirements for capture:
 
 ## Errors and operational behavior
 
-The endpoint returns a client error for malformed requests, invalid Meet links,
-or out-of-range recording limits. It returns an error if browser discovery or
+The endpoints return a client error for malformed requests, invalid meeting links,
+or out-of-range recording limits. They return an error if browser discovery or
 startup fails, the recorder exits unsuccessfully, no WAV is produced, audio
 normalization fails, the meeting cannot be saved, or the processing job cannot
 be queued. On enqueue failure, it marks the created meeting `FAILED`.

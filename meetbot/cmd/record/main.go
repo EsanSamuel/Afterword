@@ -1,4 +1,4 @@
-// Meeting recorder bot for Google Meet and Microsoft Teams (web).
+// Meeting recorder bot for Google Meet, Microsoft Teams, and Zoom (web).
 // The platform is picked from the link. Audio is captured INSIDE the page
 // (hooked WebRTC tracks -> WebAudio mix -> MediaRecorder) and saved as a WAV.
 //
@@ -60,13 +60,15 @@ type RecorderConfig struct {
 }
 
 const (
-	defaultBotName    = "Techyz Notetaker"
-	defaultOutputWAV  = "meeting.wav"
-	defaultMaxMinutes = 60
-	defaultLobbyMin   = 10
-	defaultDebugDir   = "debug"
-	bindingName       = "__sendChunk"
-	consentMsg        = "Hi! I'm an AI notetaker. This meeting is being recorded and transcribed."
+	recorderBuildID    = "zoom-prejoin-20261031-2"
+	zoomPrejoinTimeout = 2 * time.Minute
+	defaultBotName     = "Techyz Notetaker"
+	defaultOutputWAV   = "meeting.wav"
+	defaultMaxMinutes  = 60
+	defaultLobbyMin    = 10
+	defaultDebugDir    = "debug"
+	bindingName        = "__sendChunk"
+	consentMsg         = "Hi! I'm an AI notetaker. This meeting is being recorded and transcribed."
 )
 
 // hookJS runs in every new document BEFORE the meeting site's own scripts. It wraps
@@ -238,7 +240,7 @@ type platform struct {
 }
 
 func detectPlatform(url string) *platform {
-	for _, p := range []*platform{meetPlatform(), teamsPlatform()} {
+	for _, p := range []*platform{meetPlatform(), teamsPlatform(), zoomPlatform()} {
 		if p.match.MatchString(url) {
 			return p
 		}
@@ -791,6 +793,162 @@ func teamsAnnounce(ctx context.Context) {
 	log.Println("   consent message posted in chat")
 }
 
+// ---------- Zoom adapter ----------
+
+const (
+	zoomNameSel       = `input#input-for-name, input[placeholder*="name" i], input[aria-label*="name" i]`
+	zoomJoinButtonSel = `button#joinBtn, button.preview-join-button, button[aria-label="Join" i], button[aria-label="Join Meeting" i]`
+	zoomHangupSel     = `button[aria-label*="Leave" i], button[aria-label*="End" i], .footer-button__leave`
+	zoomChatBoxSel    = `textarea[aria-label*="message" i], [contenteditable="true"][data-placeholder*="message" i], [role="textbox"]`
+	zoomBlockedRegexp = `invalid meeting id|meeting does not exist|meeting has been ended|host ended the meeting|removed by the host|unable to join this meeting`
+)
+
+func zoomPlatform() *platform {
+	return &platform{
+		name:    "Zoom",
+		match:   regexp.MustCompile(`^https://(?:[a-z0-9-]+\.)*zoom\.(?:us|com)/(?:j/[0-9]{9,11}|wc/(?:join/)?[0-9]{9,11}(?:/join)?)`),
+		prejoin: zoomPrejoin,
+		inLobby: zoomInLobby,
+		inCall:  zoomInCall,
+		blocked: zoomBlocked,
+		announce: func(ctx context.Context) {
+			zoomAnnounce(ctx)
+		},
+		leave: func(ctx context.Context) bool {
+			return clickSel(ctx, zoomHangupSel) || clickByText(ctx, "button", "leave meeting", "leave") != ""
+		},
+	}
+}
+
+func zoomInLobby(ctx context.Context) bool {
+	return pageMatches(ctx, `waiting room|waiting for the host|waiting for host to start|please wait for the host|host will let you in|let you in soon|host has joined|let them know you.re here`)
+}
+
+func zoomInCall(ctx context.Context) bool {
+	return exists(ctx, zoomHangupSel) && !zoomInLobby(ctx)
+}
+
+func zoomBlocked(ctx context.Context) string {
+	return pageFind(ctx, zoomBlockedRegexp)
+}
+
+func zoomJoinButtonReady(ctx context.Context) bool {
+	selector, _ := json.Marshal(zoomJoinButtonSel)
+	return evalBool(ctx, fmt.Sprintf(`(() => {
+		const button = document.querySelector(%s);
+		return !!button && !button.disabled &&
+			button.getAttribute('aria-disabled') !== 'true' &&
+			!button.classList.contains('disabled');
+	})()`, selector))
+}
+
+func zoomClickJoin(ctx context.Context) string {
+	return evalString(ctx, `(() => {
+		const button = [...document.querySelectorAll('button')].find((el) => {
+			const label = (el.innerText || el.getAttribute('aria-label') || '').trim().toLowerCase();
+			return /^(join|join meeting|join now|ask to join)$/.test(label) &&
+				!el.disabled && el.getAttribute('aria-disabled') !== 'true' &&
+				!el.classList.contains('disabled');
+		});
+		if (!button) return '';
+		const label = (button.innerText || button.getAttribute('aria-label') || '').trim();
+		button.click();
+		return label;
+	})()`)
+}
+
+func zoomPrejoin(ctx, stop context.Context, name string) error {
+	log.Println("[3/7] opening Zoom in the browser")
+	prejoinReady := waitFor(stop, zoomPrejoinTimeout, func() bool {
+		if exists(ctx, zoomNameSel) || zoomJoinButtonReady(ctx) ||
+			zoomInLobby(ctx) || zoomInCall(ctx) || zoomBlocked(ctx) != "" {
+			return true
+		}
+		if clicked := clickByText(ctx, `button, a, [role="button"]`,
+			"join from your browser", "join from browser", "continue on this browser"); clicked != "" {
+			log.Printf("   clicked %q", clicked)
+			time.Sleep(3 * time.Second)
+		}
+		return false
+	})
+	if !prejoinReady {
+		// Zoom can finish rendering its web-client form at the same time as the
+		// wait expires, so check the final page state before reporting a timeout.
+		prejoinReady = exists(ctx, zoomNameSel) || zoomJoinButtonReady(ctx) ||
+			zoomInLobby(ctx) || zoomInCall(ctx) || zoomBlocked(ctx) != ""
+		if prejoinReady {
+			log.Println("   Zoom prejoin became available at the end of the wait; proceeding")
+		}
+	}
+	if prejoinReady {
+		if reason := zoomBlocked(ctx); reason != "" {
+			return fail(ctx, "03_blocked", "Zoom shows: "+reason)
+		}
+	} else {
+		if err := stop.Err(); err != nil {
+			return fail(ctx, "03_stopped", fmt.Sprintf("stopped while waiting for the Zoom join screen: %v", err))
+		}
+		return fail(ctx, "03_no_join_screen", fmt.Sprintf(
+			"Zoom prejoin was not detected (name_field=%t, join_ready=%t, lobby=%t, in_call=%t). Recorder build: %s",
+			exists(ctx, zoomNameSel),
+			zoomJoinButtonReady(ctx),
+			zoomInLobby(ctx),
+			zoomInCall(ctx),
+			recorderBuildID,
+		))
+	}
+
+	if zoomInLobby(ctx) || zoomInCall(ctx) {
+		return nil
+	}
+	if exists(ctx, zoomNameSel) {
+		log.Println("   Zoom name field detected")
+		log.Println("[4/7] entering bot name")
+		if err := enterName(ctx, zoomNameSel, name); err != nil {
+			return fail(ctx, "04_name_failed", err.Error())
+		}
+	}
+
+	log.Println("[5/7] turning off mic and camera")
+	log.Printf("   devices switched off: %s", teamsTurnOffDevices(ctx))
+	shot(ctx, "05_prejoin")
+
+	log.Println("[6/7] clicking join")
+	joinClicked := false
+	if !waitFor(stop, 20*time.Second, func() bool {
+		if zoomInLobby(ctx) || zoomInCall(ctx) {
+			return true
+		}
+		if joinClicked {
+			return false
+		}
+		if clicked := zoomClickJoin(ctx); clicked != "" {
+			joinClicked = true
+			log.Printf("   clicked %q", clicked)
+			time.Sleep(3 * time.Second)
+			return zoomInLobby(ctx) || zoomInCall(ctx)
+		}
+		return false
+	}) {
+		return fail(ctx, "06_no_join_button", "could not find the Zoom join button")
+	}
+	return nil
+}
+
+func zoomAnnounce(ctx context.Context) {
+	if clickByText(ctx, "button", "chat") == "" {
+		log.Println("   could not open Zoom chat panel (consent message not posted)")
+		return
+	}
+	c, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	if err := chromedp.Run(c, chromedp.WaitVisible(zoomChatBoxSel), chromedp.Click(zoomChatBoxSel), chromedp.SendKeys(zoomChatBoxSel, consentMsg+"\r")); err != nil {
+		log.Printf("   could not post consent message: %v", err)
+		return
+	}
+	log.Println("   consent message posted in chat")
+}
+
 // ---------- audio chunks -> file -> wav ----------
 
 type chunkWriter struct {
@@ -1147,7 +1305,7 @@ func parseConfig() *RecorderConfig {
 	}
 	args := fs.Args()
 	if len(args) < 1 {
-		log.Fatal(`usage: go run ./meetbot/cmd/record [flags] "<Meet or Teams link>" ["Bot Name"]
+		log.Fatal(`usage: go run ./meetbot/cmd/record [flags] "<meeting link>" ["Bot Name"]
 
 Flags:
   -attach URL       attach to existing Chrome DevTools endpoint
@@ -1192,7 +1350,7 @@ Environment variables (lower precedence than flags):
 func parseConfigFromFlagSet(fs *flag.FlagSet, args []string) (*RecorderConfig, error) {
 	cfg := &RecorderConfig{}
 	if len(args) < 1 {
-		return nil, fmt.Errorf(`usage: go run ./meetbot/cmd/record [flags] "<Meet or Teams link>" ["Bot Name"]
+		return nil, fmt.Errorf(`usage: go run ./meetbot/cmd/record [flags] "<meeting link>" ["Bot Name"]
 
 Flags:
   -attach URL       attach to existing Chrome DevTools endpoint
@@ -1297,10 +1455,11 @@ func resolveBool(flagVal bool, envKey string, defaultVal bool) bool {
 
 func main() {
 	cfg := parseConfig()
+	log.Printf("recorder build: %s", recorderBuildID)
 
 	pf := detectPlatform(cfg.MeetingURL)
 	if pf == nil {
-		log.Fatal("unsupported link: only Google Meet (meet.google.com) and Microsoft Teams (teams.microsoft.com / teams.live.com) links are supported")
+		log.Fatal("unsupported link: only Google Meet, Microsoft Teams, and Zoom links are supported")
 	}
 
 	stop, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
