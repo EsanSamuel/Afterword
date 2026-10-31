@@ -10,10 +10,12 @@ export function AuthProvider({ children }) {
 
     async function refreshSession() {
         try {
-            const { user, role } = await api.auth.me();
-            setUser({ ...user, role });
+            const { user, role, organization, organization_id } = await api.auth.me();
+            setUser({ ...user, role, organization, organization_id });
             setStatus('authenticated');
             console.log("User role:", role)
+            console.log("Organization:", organization)
+            console.log("Organization ID:", organization_id)
         } catch {
             setUser(null);
             setStatus('unauthenticated');

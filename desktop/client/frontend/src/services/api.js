@@ -49,6 +49,8 @@ export const api = {
             request('/api/v1/recordings/meet', jsonRequest('POST', { meet_url: meetUrl, ...options })),
         joinTeams: (teamsUrl, options = {}) =>
             request('/api/v1/recordings/teams', jsonRequest('POST', { teams_url: teamsUrl, ...options })),
+        joinZoom: (zoomUrl, options = {}) =>
+            request('/api/v1/recordings/zoom', jsonRequest('POST', { zoom_url: zoomUrl, ...options })),
         upload: (file) => {
             const form = new FormData();
             form.append('recording', file);
@@ -99,6 +101,11 @@ export const api = {
             create: (meetingId, item) => request(`/api/v1/meetings/${meetingId}/action-items`, jsonRequest('POST', item)),
             removeAll: (meetingId) => request(`/api/v1/meetings/${meetingId}/action-items`, { method: 'DELETE' }),
         },
+        participants: {
+            list: (meetingId) => request(`/api/v1/meetings/${meetingId}/participants`),
+            create: (meetingId, participant) => request(`/api/v1/meetings/${meetingId}/participants`, jsonRequest('POST', participant)),
+            removeAll: (meetingId) => request(`/api/v1/meetings/${meetingId}/participants`, { method: 'DELETE' }),
+        },
     },
     decisions: {
         get: (id) => request(`/api/v1/decisions/${id}`),
@@ -110,6 +117,10 @@ export const api = {
         complete: (id) => request(`/api/v1/action-items/${id}/complete`, { method: 'PATCH' }),
         incomplete: (id) => request(`/api/v1/action-items/${id}/incomplete`, { method: 'PATCH' }),
         remove: (id) => request(`/api/v1/action-items/${id}`, { method: 'DELETE' }),
+    },
+    participants: {
+        get: (id) => request(`/api/v1/participants/${id}`),
+        remove: (id) => request(`/api/v1/participants/${id}`, { method: 'DELETE' }),
     },
     transcript: {
         list: (meetingId) => request(`/api/v1/meetings/${meetingId}/transcript-segments`),

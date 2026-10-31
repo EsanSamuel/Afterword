@@ -20,13 +20,15 @@ const (
 	MaxMeetBotMaxMinutes     = 1440
 )
 
-var meetCodePattern = regexp.MustCompile(`^[a-z]{3}-[a-z]{4}-[a-z]{3}$`)
+// var meetCodePattern = regexp.MustCompile(`^[a-z]{3}-[a-z]{4}-[a-z]{3}$`)
 
 type GoogleMeetBotService struct{}
 
 func NewGoogleMeetBotService() *GoogleMeetBotService {
 	return &GoogleMeetBotService{}
 }
+
+var meetPathPattern = regexp.MustCompile(`^(?:meet/)?([a-z]{3}-[a-z]{4}-[a-z]{3})$`)
 
 func (s *GoogleMeetBotService) ValidateMeetURL(value string) (string, error) {
 	value = strings.TrimSpace(value)
@@ -35,11 +37,12 @@ func (s *GoogleMeetBotService) ValidateMeetURL(value string) (string, error) {
 		parsed.User != nil || parsed.Port() != "" {
 		return "", fmt.Errorf("meet_url must be a valid https://meet.google.com meeting link")
 	}
-	code := strings.Trim(parsed.Path, "/")
-	if strings.Contains(code, "/") || !meetCodePattern.MatchString(code) {
+	m := meetPathPattern.FindStringSubmatch(strings.ToLower(strings.Trim(parsed.Path, "/")))
+	if m == nil {
 		return "", fmt.Errorf("meet_url must contain a valid Google Meet code")
 	}
-	return parsed.String(), nil
+	// canonical form: drops the "/meet/" prefix and query parameters like ?authuser=0
+	return "https://meet.google.com/" + m[1], nil
 }
 
 func (s *GoogleMeetBotService) MeetCodeFromURL(meetURL string) (string, error) {
@@ -103,7 +106,8 @@ func (s *GoogleMeetBotService) RunMeetBot(ctx context.Context, repoRoot, outputP
 		args = append([]string{"run", "./meetbot/cmd/record"}, args...)
 	}
 
-	browserPath := os.Getenv("MEETBOT_BROWSER_PATH")
+	//browserPath := os.Getenv("MEETBOT_BROWSER_PATH")
+	browserPath := ""
 	if browserPath == "" {
 		var err error
 		browserPath, err = findBrowser()
@@ -112,12 +116,29 @@ func (s *GoogleMeetBotService) RunMeetBot(ctx context.Context, repoRoot, outputP
 		}
 	}
 
-	profileDir := os.Getenv("MEETBOT_BROWSER_PROFILE_DIR")
-	if profileDir == "" {
-		profileDir = filepath.Join(os.TempDir(), "meetbot-profile")
+	//profileDir := os.Getenv("MEETBOT_BROWSER_PROFILE_DIR")
+	profileDir, err := os.MkdirTemp(
+		os.TempDir(),
+		"meetbot-profile-*",
+	)
+	if err != nil {
+		return fmt.Errorf("create fresh browser profile: %w", err)
 	}
 
-	launchArgs := []string{"--remote-debugging-port=9222", "--user-data-dir=" + profileDir, "--mute-audio"}
+	launchArgs := []string{
+		"--remote-debugging-port=9222",
+		"--user-data-dir=" + profileDir,
+		"--mute-audio",
+		"--no-sandbox",
+		"--disable-dev-shm-usage",
+		"--disable-gpu",
+		"--disable-blink-features=AutomationControlled",
+		"--window-size=1280,720",
+		"--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+		"--autoplay-policy=no-user-gesture-required",
+		"--use-fake-ui-for-media-stream",
+		"--use-fake-device-for-media-stream",
+	}
 	if os.Getenv("MEETBOT_HEADLESS") == "true" {
 		launchArgs = append(launchArgs, "--headless=new")
 	}
@@ -159,12 +180,12 @@ func findBrowser() (string, error) {
 	candidates := []string{"google-chrome", "chrome", "chromium", "chromium-browser", "msedge"}
 	if runtime.GOOS == "windows" {
 		candidates = append([]string{
-			filepath.Join(os.Getenv("PROGRAMFILES"), "Microsoft", "Edge", "Application", "msedge.exe"),
-			filepath.Join(os.Getenv("PROGRAMFILES(X86)"), "Microsoft", "Edge", "Application", "msedge.exe"),
-			filepath.Join(os.Getenv("LOCALAPPDATA"), "Microsoft", "Edge", "Application", "msedge.exe"),
 			filepath.Join(os.Getenv("PROGRAMFILES"), "Google", "Chrome", "Application", "chrome.exe"),
 			filepath.Join(os.Getenv("PROGRAMFILES(X86)"), "Google", "Chrome", "Application", "chrome.exe"),
 			filepath.Join(os.Getenv("LOCALAPPDATA"), "Google", "Chrome", "Application", "chrome.exe"),
+			filepath.Join(os.Getenv("PROGRAMFILES"), "Microsoft", "Edge", "Application", "msedge.exe"),
+			filepath.Join(os.Getenv("PROGRAMFILES(X86)"), "Microsoft", "Edge", "Application", "msedge.exe"),
+			filepath.Join(os.Getenv("LOCALAPPDATA"), "Microsoft", "Edge", "Application", "msedge.exe"),
 		}, candidates...)
 	}
 	for _, candidate := range candidates {

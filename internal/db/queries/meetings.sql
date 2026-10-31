@@ -241,3 +241,41 @@ WHERE
     id = $1
 LIMIT
     1;
+
+-- name: CreateMeetingParticipant :one
+INSERT INTO
+    meeting_participants (meeting_id, name, email, role, joined_at, left_at)
+VALUES
+    ($1, $2, $3, $4, $5, $6)
+RETURNING
+    *;
+
+-- name: GetMeetingParticipant :one
+SELECT
+    *
+FROM
+    meeting_participants
+WHERE
+    id = $1
+LIMIT
+    1;
+
+-- name: ListMeetingParticipants :many
+SELECT
+    *
+FROM
+    meeting_participants
+WHERE
+    meeting_id = $1
+ORDER BY
+    joined_at ASC, name ASC;
+
+-- name: DeleteMeetingParticipant :exec
+DELETE FROM meeting_participants
+WHERE
+    id = $1;
+
+-- name: DeleteMeetingParticipants :exec
+DELETE FROM meeting_participants
+WHERE
+    meeting_id = $1;

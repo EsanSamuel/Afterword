@@ -1,4 +1,4 @@
-// Meeting recorder bot for Google Meet and Microsoft Teams (web).
+// Meeting recorder bot for Google Meet, Microsoft Teams, and Zoom (web).
 // The platform is picked from the link. Audio is captured INSIDE the page
 // (hooked WebRTC tracks -> WebAudio mix -> MediaRecorder) and saved as a WAV.
 //
@@ -60,13 +60,15 @@ type RecorderConfig struct {
 }
 
 const (
-	defaultBotName    = "Techyz Notetaker"
-	defaultOutputWAV  = "meeting.wav"
-	defaultMaxMinutes = 10
-	defaultLobbyMin   = 10
-	defaultDebugDir   = "debug"
-	bindingName       = "__sendChunk"
-	consentMsg        = "Hi! I'm an AI notetaker. This meeting is being recorded and transcribed."
+	recorderBuildID    = "zoom-prejoin-20261031-2"
+	zoomPrejoinTimeout = 2 * time.Minute
+	defaultBotName     = "Techyz Notetaker"
+	defaultOutputWAV   = "meeting.wav"
+	defaultMaxMinutes  = 60
+	defaultLobbyMin    = 10
+	defaultDebugDir    = "debug"
+	bindingName        = "__sendChunk"
+	consentMsg         = "Hi! I'm an AI notetaker. This meeting is being recorded and transcribed."
 )
 
 // hookJS runs in every new document BEFORE the meeting site's own scripts. It wraps
@@ -147,23 +149,98 @@ const hookJS = `
 })();
 `
 
+// ---------- participant scraping ----------
+
+// Participant holds a scraped participant from the meeting UI.
+type Participant struct {
+	Name     string `json:"name"`
+	Email    string `json:"email,omitempty"`
+	Role     string `json:"role"`
+	JoinedAt string `json:"joined_at"`
+	LeftAt   string `json:"left_at,omitempty"`
+}
+
+// participantTracker keeps a deduplicated list of participants seen during the meeting.
+type participantTracker struct {
+	mu   sync.Mutex
+	seen map[string]*Participant // keyed by name
+}
+
+func newParticipantTracker() *participantTracker {
+	return &participantTracker{seen: make(map[string]*Participant)}
+}
+
+// update merges scraped names into the tracker, recording join times for new participants.
+func (pt *participantTracker) update(names []string) {
+	pt.mu.Lock()
+	defer pt.mu.Unlock()
+	now := time.Now().UTC().Format(time.RFC3339)
+	currentNames := make(map[string]bool)
+	for _, n := range names {
+		n = strings.TrimSpace(n)
+		if n == "" {
+			continue
+		}
+		currentNames[n] = true
+		if _, exists := pt.seen[n]; !exists {
+			pt.seen[n] = &Participant{
+				Name:     n,
+				Role:     "participant",
+				JoinedAt: now,
+			}
+			log.Printf("   participant joined: %s", n)
+		}
+	}
+	// Mark participants who have left
+	for name, p := range pt.seen {
+		if !currentNames[name] && p.LeftAt == "" {
+			p.LeftAt = now
+			log.Printf("   participant left: %s", name)
+		}
+	}
+}
+
+// list returns the final deduplicated participant list.
+func (pt *participantTracker) list() []Participant {
+	pt.mu.Lock()
+	defer pt.mu.Unlock()
+	result := make([]Participant, 0, len(pt.seen))
+	for _, p := range pt.seen {
+		result = append(result, *p)
+	}
+	return result
+}
+
+// writeParticipantsJSON writes the participant list as a JSON sidecar file.
+func writeParticipantsJSON(path string, participants []Participant) error {
+	data, err := json.MarshalIndent(participants, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshaling participants: %w", err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		return fmt.Errorf("writing participants file: %w", err)
+	}
+	return nil
+}
+
 // ---------- platform adapters ----------
 
 // platform holds everything that differs between meeting sites.
 // The recorder in run() is shared and never changes.
 type platform struct {
-	name     string
-	match    *regexp.Regexp
-	prejoin  func(ctx, stop context.Context, name string) error // get from the link to "join requested"
-	inLobby  func(ctx context.Context) bool                     // waiting for the host to admit us
-	inCall   func(ctx context.Context) bool                     // really inside the meeting
-	blocked  func(ctx context.Context) string                   // non-empty if refused / meeting over
-	announce func(ctx context.Context)                          // post the recording notice in chat
-	leave    func(ctx context.Context) bool
+	name               string
+	match              *regexp.Regexp
+	prejoin            func(ctx, stop context.Context, name string) error // get from the link to "join requested"
+	inLobby            func(ctx context.Context) bool                     // waiting for the host to admit us
+	inCall             func(ctx context.Context) bool                     // really inside the meeting
+	blocked            func(ctx context.Context) string                   // non-empty if refused / meeting over
+	announce           func(ctx context.Context)                          // post the recording notice in chat
+	leave              func(ctx context.Context) bool
+	scrapeParticipants func(ctx context.Context) []string // returns current participant names
 }
 
 func detectPlatform(url string) *platform {
-	for _, p := range []*platform{meetPlatform(), teamsPlatform()} {
+	for _, p := range []*platform{meetPlatform(), teamsPlatform(), zoomPlatform()} {
 		if p.match.MatchString(url) {
 			return p
 		}
@@ -355,7 +432,41 @@ func meetPlatform() *platform {
 		leave: func(ctx context.Context) bool {
 			return clickSel(ctx, `button[aria-label*="Leave call"]`)
 		},
+		scrapeParticipants: meetScrapeParticipants,
 	}
+}
+
+// meetScrapeParticipants opens the People panel and extracts participant names.
+func meetScrapeParticipants(ctx context.Context) []string {
+	// Try to open the "Show everyone" panel
+	clickSel(ctx, `button[aria-label*="Show everyone"]`)
+	time.Sleep(500 * time.Millisecond)
+
+	out := evalString(ctx, `(() => {
+		const names = [];
+		// Method 1: participant list items with data-participant-id
+		document.querySelectorAll('[data-participant-id]').forEach(el => {
+			const name = el.innerText.trim().split('\n')[0];
+			if (name) names.push(name);
+		});
+		// Method 2: list items in the people panel
+		if (names.length === 0) {
+			document.querySelectorAll('[role="listitem"]').forEach(el => {
+				const name = el.innerText.trim().split('\n')[0];
+				if (name && name.length < 100) names.push(name);
+			});
+		}
+		return JSON.stringify(names);
+	})()`)
+
+	// Close the panel to not interfere with the call UI
+	clickSel(ctx, `button[aria-label*="Close"]`)
+
+	var names []string
+	if err := json.Unmarshal([]byte(out), &names); err != nil {
+		return nil
+	}
+	return names
 }
 
 // The lobby also has a "Leave call" button, so that button alone does not prove we are inside.
@@ -461,7 +572,41 @@ func teamsPlatform() *platform {
 		leave: func(ctx context.Context) bool {
 			return clickSel(ctx, teamsHangupSel)
 		},
+		scrapeParticipants: teamsScrapeParticipants,
 	}
+}
+
+// teamsScrapeParticipants opens the People/Roster panel and extracts participant names.
+func teamsScrapeParticipants(ctx context.Context) []string {
+	// Try to open the roster panel
+	clickSel(ctx, `button[data-tid="roster-button"]`)
+	if !exists(ctx, `button[data-tid="roster-button"]`) {
+		clickByText(ctx, `button`, "people", "participants", "show participants")
+	}
+	time.Sleep(500 * time.Millisecond)
+
+	out := evalString(ctx, `(() => {
+		const names = [];
+		// Method 1: roster participant items
+		document.querySelectorAll('[data-tid="roster-participant"], [data-cid="roster-participant"]').forEach(el => {
+			const name = el.innerText.trim().split('\n')[0];
+			if (name) names.push(name);
+		});
+		// Method 2: list items in the people pane
+		if (names.length === 0) {
+			document.querySelectorAll('[role="listitem"], [data-tid*="participant"]').forEach(el => {
+				const name = el.innerText.trim().split('\n')[0];
+				if (name && name.length < 100) names.push(name);
+			});
+		}
+		return JSON.stringify(names);
+	})()`)
+
+	var names []string
+	if err := json.Unmarshal([]byte(out), &names); err != nil {
+		return nil
+	}
+	return names
 }
 
 func teamsInLobby(ctx context.Context) bool {
@@ -642,6 +787,162 @@ func teamsAnnounce(ctx context.Context) {
 	c, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	if err := chromedp.Run(c, chromedp.WaitVisible(teamsChatBoxSel), chromedp.Click(teamsChatBoxSel), chromedp.SendKeys(teamsChatBoxSel, consentMsg+"\r")); err != nil {
+		log.Printf("   could not post consent message: %v", err)
+		return
+	}
+	log.Println("   consent message posted in chat")
+}
+
+// ---------- Zoom adapter ----------
+
+const (
+	zoomNameSel       = `input#input-for-name, input[placeholder*="name" i], input[aria-label*="name" i]`
+	zoomJoinButtonSel = `button#joinBtn, button.preview-join-button, button[aria-label="Join" i], button[aria-label="Join Meeting" i]`
+	zoomHangupSel     = `button[aria-label*="Leave" i], button[aria-label*="End" i], .footer-button__leave`
+	zoomChatBoxSel    = `textarea[aria-label*="message" i], [contenteditable="true"][data-placeholder*="message" i], [role="textbox"]`
+	zoomBlockedRegexp = `invalid meeting id|meeting does not exist|meeting has been ended|host ended the meeting|removed by the host|unable to join this meeting`
+)
+
+func zoomPlatform() *platform {
+	return &platform{
+		name:    "Zoom",
+		match:   regexp.MustCompile(`^https://(?:[a-z0-9-]+\.)*zoom\.(?:us|com)/(?:j/[0-9]{9,11}|wc/(?:join/)?[0-9]{9,11}(?:/join)?)`),
+		prejoin: zoomPrejoin,
+		inLobby: zoomInLobby,
+		inCall:  zoomInCall,
+		blocked: zoomBlocked,
+		announce: func(ctx context.Context) {
+			zoomAnnounce(ctx)
+		},
+		leave: func(ctx context.Context) bool {
+			return clickSel(ctx, zoomHangupSel) || clickByText(ctx, "button", "leave meeting", "leave") != ""
+		},
+	}
+}
+
+func zoomInLobby(ctx context.Context) bool {
+	return pageMatches(ctx, `waiting room|waiting for the host|waiting for host to start|please wait for the host|host will let you in|let you in soon|host has joined|let them know you.re here`)
+}
+
+func zoomInCall(ctx context.Context) bool {
+	return exists(ctx, zoomHangupSel) && !zoomInLobby(ctx)
+}
+
+func zoomBlocked(ctx context.Context) string {
+	return pageFind(ctx, zoomBlockedRegexp)
+}
+
+func zoomJoinButtonReady(ctx context.Context) bool {
+	selector, _ := json.Marshal(zoomJoinButtonSel)
+	return evalBool(ctx, fmt.Sprintf(`(() => {
+		const button = document.querySelector(%s);
+		return !!button && !button.disabled &&
+			button.getAttribute('aria-disabled') !== 'true' &&
+			!button.classList.contains('disabled');
+	})()`, selector))
+}
+
+func zoomClickJoin(ctx context.Context) string {
+	return evalString(ctx, `(() => {
+		const button = [...document.querySelectorAll('button')].find((el) => {
+			const label = (el.innerText || el.getAttribute('aria-label') || '').trim().toLowerCase();
+			return /^(join|join meeting|join now|ask to join)$/.test(label) &&
+				!el.disabled && el.getAttribute('aria-disabled') !== 'true' &&
+				!el.classList.contains('disabled');
+		});
+		if (!button) return '';
+		const label = (button.innerText || button.getAttribute('aria-label') || '').trim();
+		button.click();
+		return label;
+	})()`)
+}
+
+func zoomPrejoin(ctx, stop context.Context, name string) error {
+	log.Println("[3/7] opening Zoom in the browser")
+	prejoinReady := waitFor(stop, zoomPrejoinTimeout, func() bool {
+		if exists(ctx, zoomNameSel) || zoomJoinButtonReady(ctx) ||
+			zoomInLobby(ctx) || zoomInCall(ctx) || zoomBlocked(ctx) != "" {
+			return true
+		}
+		if clicked := clickByText(ctx, `button, a, [role="button"]`,
+			"join from your browser", "join from browser", "continue on this browser"); clicked != "" {
+			log.Printf("   clicked %q", clicked)
+			time.Sleep(3 * time.Second)
+		}
+		return false
+	})
+	if !prejoinReady {
+		// Zoom can finish rendering its web-client form at the same time as the
+		// wait expires, so check the final page state before reporting a timeout.
+		prejoinReady = exists(ctx, zoomNameSel) || zoomJoinButtonReady(ctx) ||
+			zoomInLobby(ctx) || zoomInCall(ctx) || zoomBlocked(ctx) != ""
+		if prejoinReady {
+			log.Println("   Zoom prejoin became available at the end of the wait; proceeding")
+		}
+	}
+	if prejoinReady {
+		if reason := zoomBlocked(ctx); reason != "" {
+			return fail(ctx, "03_blocked", "Zoom shows: "+reason)
+		}
+	} else {
+		if err := stop.Err(); err != nil {
+			return fail(ctx, "03_stopped", fmt.Sprintf("stopped while waiting for the Zoom join screen: %v", err))
+		}
+		return fail(ctx, "03_no_join_screen", fmt.Sprintf(
+			"Zoom prejoin was not detected (name_field=%t, join_ready=%t, lobby=%t, in_call=%t). Recorder build: %s",
+			exists(ctx, zoomNameSel),
+			zoomJoinButtonReady(ctx),
+			zoomInLobby(ctx),
+			zoomInCall(ctx),
+			recorderBuildID,
+		))
+	}
+
+	if zoomInLobby(ctx) || zoomInCall(ctx) {
+		return nil
+	}
+	if exists(ctx, zoomNameSel) {
+		log.Println("   Zoom name field detected")
+		log.Println("[4/7] entering bot name")
+		if err := enterName(ctx, zoomNameSel, name); err != nil {
+			return fail(ctx, "04_name_failed", err.Error())
+		}
+	}
+
+	log.Println("[5/7] turning off mic and camera")
+	log.Printf("   devices switched off: %s", teamsTurnOffDevices(ctx))
+	shot(ctx, "05_prejoin")
+
+	log.Println("[6/7] clicking join")
+	joinClicked := false
+	if !waitFor(stop, 20*time.Second, func() bool {
+		if zoomInLobby(ctx) || zoomInCall(ctx) {
+			return true
+		}
+		if joinClicked {
+			return false
+		}
+		if clicked := zoomClickJoin(ctx); clicked != "" {
+			joinClicked = true
+			log.Printf("   clicked %q", clicked)
+			time.Sleep(3 * time.Second)
+			return zoomInLobby(ctx) || zoomInCall(ctx)
+		}
+		return false
+	}) {
+		return fail(ctx, "06_no_join_button", "could not find the Zoom join button")
+	}
+	return nil
+}
+
+func zoomAnnounce(ctx context.Context) {
+	if clickByText(ctx, "button", "chat") == "" {
+		log.Println("   could not open Zoom chat panel (consent message not posted)")
+		return
+	}
+	c, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	if err := chromedp.Run(c, chromedp.WaitVisible(zoomChatBoxSel), chromedp.Click(zoomChatBoxSel), chromedp.SendKeys(zoomChatBoxSel, consentMsg+"\r")); err != nil {
 		log.Printf("   could not post consent message: %v", err)
 		return
 	}
@@ -880,11 +1181,21 @@ func run(stop context.Context, pf *platform, cfg *RecorderConfig) error {
 	}
 	pf.announce(pg)
 
+	// Start participant tracking
+	tracker := newParticipantTracker()
+	if pf.scrapeParticipants != nil {
+		if names := pf.scrapeParticipants(pg); len(names) > 0 {
+			tracker.update(names)
+			log.Printf("   initial participant scrape: %d participants", len(names))
+		}
+	}
+
 	// Stay until the meeting ends, the bot is removed, the time cap hits, or we get a stop signal
 	deadline := time.After(time.Duration(cfg.MaxMinutes) * time.Minute)
 	tick := time.NewTicker(3 * time.Second)
 	defer tick.Stop()
 	lastProgress := time.Now()
+	lastParticipantScrape := time.Now()
 loop:
 	for {
 		select {
@@ -908,6 +1219,13 @@ loop:
 				log.Printf("   recording... %d KB received, tracks hooked: %s, audio engine: %s, recorder: %s",
 					received.Load()/1024, tracks, actx, rstate)
 				lastProgress = time.Now()
+			}
+			// Periodically scrape participants (every 30 seconds)
+			if pf.scrapeParticipants != nil && time.Since(lastParticipantScrape) > 30*time.Second {
+				if names := pf.scrapeParticipants(pg); len(names) > 0 {
+					tracker.update(names)
+				}
+				lastParticipantScrape = time.Now()
 			}
 		}
 	}
@@ -953,6 +1271,18 @@ loop:
 	// Only remove the WebM after successful conversion AND validation
 	_ = os.Remove(webmPath)
 	analyzeAudio(cfg.OutputWAV)
+
+	// Write participant list as JSON sidecar
+	participants := tracker.list()
+	if len(participants) > 0 {
+		participantsPath := cfg.OutputWAV + ".participants.json"
+		if err := writeParticipantsJSON(participantsPath, participants); err != nil {
+			log.Printf("   warning: could not write participants file: %v", err)
+		} else {
+			log.Printf("   wrote %d participants to %s", len(participants), participantsPath)
+		}
+	}
+
 	return nil
 }
 
@@ -975,7 +1305,7 @@ func parseConfig() *RecorderConfig {
 	}
 	args := fs.Args()
 	if len(args) < 1 {
-		log.Fatal(`usage: go run ./meetbot/cmd/record [flags] "<Meet or Teams link>" ["Bot Name"]
+		log.Fatal(`usage: go run ./meetbot/cmd/record [flags] "<meeting link>" ["Bot Name"]
 
 Flags:
   -attach URL       attach to existing Chrome DevTools endpoint
@@ -1020,7 +1350,7 @@ Environment variables (lower precedence than flags):
 func parseConfigFromFlagSet(fs *flag.FlagSet, args []string) (*RecorderConfig, error) {
 	cfg := &RecorderConfig{}
 	if len(args) < 1 {
-		return nil, fmt.Errorf(`usage: go run ./meetbot/cmd/record [flags] "<Meet or Teams link>" ["Bot Name"]
+		return nil, fmt.Errorf(`usage: go run ./meetbot/cmd/record [flags] "<meeting link>" ["Bot Name"]
 
 Flags:
   -attach URL       attach to existing Chrome DevTools endpoint
@@ -1125,10 +1455,11 @@ func resolveBool(flagVal bool, envKey string, defaultVal bool) bool {
 
 func main() {
 	cfg := parseConfig()
+	log.Printf("recorder build: %s", recorderBuildID)
 
 	pf := detectPlatform(cfg.MeetingURL)
 	if pf == nil {
-		log.Fatal("unsupported link: only Google Meet (meet.google.com) and Microsoft Teams (teams.microsoft.com / teams.live.com) links are supported")
+		log.Fatal("unsupported link: only Google Meet, Microsoft Teams, and Zoom links are supported")
 	}
 
 	stop, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

@@ -11,11 +11,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"example.com/internal/config"
 	"example.com/internal/diarization"
+	"example.com/internal/embeddings"
 	"example.com/internal/llm"
 	"example.com/internal/repository"
 	"github.com/google/uuid"
@@ -130,6 +133,16 @@ type ActionItem struct {
 	Timestamp float64 `json:"timestamp"`
 }
 
+type speakerAudioSegment struct {
+	Start float64
+	End   float64
+	Name  string
+}
+
+type UpdateSpeakersRequest struct {
+	Speakers map[string]string `json:"speakers"`
+}
+
 type TranscribeService interface {
 	ConvertTranscribedJsonToStruct(jsonData []byte) (*WhisperOutput, error)
 	TranscribeWAV(audioPath, audioID, modelPath string) (TranscriptionResult, error)
@@ -137,7 +150,11 @@ type TranscribeService interface {
 	ChunkTranscript(transcripts []MergedSegment, maxDuration float64, meetingID uuid.UUID) []TranscriptChunk
 	SummarizeTranscripts(transcriptChunks []TranscriptChunk, audioID string, meetingID uuid.UUID) ([]MeetingAnalysis, error)
 	IndexChunksAsync(ctx context.Context, chunks []TranscriptChunk, meetingID uuid.UUID)
+	UpdateSpeakerNamesOnly(ctx context.Context, meetingID uuid.UUID, speakers map[string]string) error
 	UpdateSpeakers(ctx context.Context, meetingID uuid.UUID, speakers map[string]string) error
+	GenerateVoiceEmbedding(ctx context.Context, voiceAudioPath string, diarizationLabel string, speakerName string, meetingID uuid.UUID, automaticNaming bool) error
+	ExtractSpeakerAudio(meetingID uuid.UUID, automaticNaming bool) error
+	IngestParticipants(ctx context.Context, meetingID uuid.UUID, name string) error
 	SummaryAllSummaryChunks(summaries []string) (string, error)
 	ChatWithTranscript(ctx context.Context, meetingID uuid.UUID, query string) (string, error)
 	GenerateTranscriptFromLocalFile(ctx context.Context, meetingID uuid.UUID) ([]MergedSegment, error)
@@ -147,14 +164,18 @@ type transcribeService struct {
 	llm            llm.LLMService
 	vector         repository.VectorRepository
 	transcriptRepo repository.TranscriptRepository
+	meetingRepo    repository.MeetingRepository
+	speakerRepo    repository.SpeakerRepository
 	cfg            config.TranscriptionConfig
 }
 
-func NewTranscribeService(llmSvc llm.LLMService, vector repository.VectorRepository, transcriptRepo repository.TranscriptRepository, cfg config.TranscriptionConfig) TranscribeService {
+func NewTranscribeService(llmSvc llm.LLMService, vector repository.VectorRepository, transcriptRepo repository.TranscriptRepository, meetingRepo repository.MeetingRepository, speakerRepo repository.SpeakerRepository, cfg config.TranscriptionConfig) TranscribeService {
 	return &transcribeService{
 		llm:            llmSvc,
 		vector:         vector,
 		transcriptRepo: transcriptRepo,
+		meetingRepo:    meetingRepo,
+		speakerRepo:    speakerRepo,
 		cfg:            cfg,
 	}
 }
@@ -477,10 +498,11 @@ func (s *transcribeService) MergeTranscriptionWithDiarization(transcription *Whi
 			}
 		}
 		merged = append(merged, MergedSegment{
-			Start:   float64(w.Offsets.From) / 1000,
-			End:     float64(w.Offsets.To) / 1000,
-			Speaker: bestSpeaker,
-			Text:    w.Text,
+			Start:     float64(w.Offsets.From) / 1000,
+			End:       float64(w.Offsets.To) / 1000,
+			SpeakerID: bestSpeaker,
+			Speaker:   bestSpeaker,
+			Text:      w.Text,
 		})
 	}
 
@@ -868,7 +890,11 @@ Return only the final meeting summary using the sections described above.
 	return sb.String(), nil
 }
 
-func (s *transcribeService) UpdateSpeakers(ctx context.Context, meetingID uuid.UUID, speakers map[string]string) error {
+func (s *transcribeService) UpdateSpeakerNamesOnly(
+	ctx context.Context,
+	meetingID uuid.UUID,
+	speakers map[string]string,
+) error {
 	for speakerID, speakerName := range speakers {
 		err := s.transcriptRepo.UpdateTranscriptSpeaker(ctx, repository.UpdateSpeakerParams{
 			MeetingID: pgtype.UUID{Bytes: meetingID, Valid: true},
@@ -899,9 +925,502 @@ func (s *transcribeService) UpdateSpeakers(ctx context.Context, meetingID uuid.U
 				_ = os.WriteFile(meetingFilePath, indent, 0644)
 			}
 		}
+
+	}
+	return nil
+}
+
+func (s *transcribeService) UpdateSpeakers(
+	ctx context.Context,
+	meetingID uuid.UUID,
+	speakers map[string]string,
+) error {
+	if err := s.UpdateSpeakerNamesOnly(
+		ctx,
+		meetingID,
+		speakers,
+	); err != nil {
+		return err
+	}
+
+	return s.ExtractSpeakerAudio(meetingID, false)
+}
+
+func safeFilePart(s string) string {
+	var b strings.Builder
+
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z',
+			r >= 'A' && r <= 'Z',
+			r >= '0' && r <= '9',
+			r == '-', r == '_':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+
+	return b.String()
+}
+
+func (s *transcribeService) ExtractSpeakerAudio(meetingID uuid.UUID, automaticNaming bool) error {
+	meetingFile := fmt.Sprintf(
+		"%s_transcript.json",
+		meetingID,
+	)
+	meetingFilePath := filepath.Join(
+		"transcripts",
+		meetingFile,
+	)
+
+	fmt.Printf("[speaker-audio] meeting=%s automaticNaming=%v\n",
+		meetingID, automaticNaming)
+
+	fmt.Printf("[speaker-audio] transcript path=%s\n",
+		meetingFilePath)
+
+	meeting, err := s.meetingRepo.GetMeeting(context.Background(), meetingID)
+	if err != nil {
+		return fmt.Errorf("get meeting: %w", err)
+	}
+
+	fmt.Println("meeting.AudioFile: ", meeting.AudioPath)
+	audioFilePath := meeting.AudioPath
+
+	// Read the transcript.
+	savedData, err := os.ReadFile(meetingFilePath)
+	if err != nil {
+		return fmt.Errorf("read saved transcript: %w", err)
+	}
+	fmt.Printf("[speaker-audio] transcript segments=%d\n",
+		len(savedData))
+
+	var transcript []UpdateTranscriptSegmentSpeaker
+	if err := json.Unmarshal(savedData, &transcript); err != nil {
+		return fmt.Errorf("decode saved transcript: %w", err)
+	}
+
+	audioAbsPath, err := filepath.Abs(audioFilePath)
+	if err != nil {
+		return fmt.Errorf("resolve audio path: %w", err)
+	}
+
+	if _, err := os.Stat(audioAbsPath); err != nil {
+		return fmt.Errorf("find source audio: %w", err)
+	}
+
+	outputDir := "speaker_segments"
+	if err := os.MkdirAll(outputDir, 0755); err != nil {
+		return err
+	}
+
+	// Group transcript segments by diarization speaker ID.
+	// Each ID gets its own output WAV file.
+	speakers := make(map[string][]speakerAudioSegment)
+
+	for _, segment := range transcript {
+		speakerID := strings.TrimSpace(segment.SpeakerID)
+		start := segment.Start
+		end := segment.End
+		name := segment.Speaker
+
+		fmt.Printf("[speaker-audio] speaker groups=%d\n",
+			len(speakers))
+
+		for speakerID, segments := range speakers {
+			fmt.Printf(
+				"[speaker-audio] label=%s segments=%d\n",
+				speakerID,
+				len(segments),
+			)
+		}
+
+		if speakerID == "" || start < 0 || end <= start {
+			continue
+		}
+
+		speakers[speakerID] = append(
+			speakers[speakerID],
+			speakerAudioSegment{
+				Start: start,
+				End:   end,
+				Name:  name,
+			},
+		)
+	}
+
+	// Create a temporary directory for extracted clips.
+	tempDir, err := os.MkdirTemp(
+		outputDir,
+		"extract-"+safeFilePart(meetingID.String())+"-",
+	)
+
+	if err != nil {
+		return fmt.Errorf("create temporary directory: %w", err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	// Process speakers in a predictable order.
+	speakerIDs := make([]string, 0, len(speakers))
+	for speakerID := range speakers {
+		speakerIDs = append(speakerIDs, speakerID)
+	}
+	sort.Strings(speakerIDs)
+
+	for _, speakerID := range speakerIDs {
+		segments := speakers[speakerID]
+
+		// Ensure segments are concatenated chronologically.
+		sort.Slice(segments, func(i, j int) bool {
+			return segments[i].Start < segments[j].Start
+		})
+
+		var concatLines []string
+		extractedCount := 0
+
+		for i, segment := range segments {
+			duration := segment.End - segment.Start
+			if duration <= 0 {
+				continue
+			}
+
+			chunkName := fmt.Sprintf(
+				"segment_%04d.wav",
+				i,
+			)
+
+			// Extract this speaker's segment from the original recording.
+			cmd := exec.Command(
+				"ffmpeg",
+				"-y",
+				"-v", "error",
+				"-i", audioAbsPath,
+				"-ss", strconv.FormatFloat(
+					segment.Start, 'f', 3, 64,
+				),
+				"-t", strconv.FormatFloat(
+					duration, 'f', 3, 64,
+				),
+				"-ar", "16000",
+				"-ac", "1",
+				"-c:a", "pcm_s16le",
+				chunkName,
+			)
+			cmd.Dir = tempDir
+
+			if output, err := cmd.CombinedOutput(); err != nil {
+				return fmt.Errorf(
+					"extract %s segment %d: %w: %s",
+					speakerID, i, err, strings.TrimSpace(string(output)),
+				)
+			}
+
+			// Paths are simple temporary filenames, so the concat
+			// manifest does not need to contain absolute paths.
+			concatLines = append(
+				concatLines,
+				fmt.Sprintf("file '%s'", chunkName),
+			)
+			extractedCount++
+		}
+
+		if extractedCount == 0 {
+			continue
+		}
+
+		concatPath := filepath.Join(tempDir, "concat.txt")
+		if err := os.WriteFile(
+			concatPath,
+			[]byte(strings.Join(concatLines, "\n")+"\n"),
+			0644,
+		); err != nil {
+			return fmt.Errorf("write concat manifest: %w", err)
+		}
+
+		outputFile := filepath.Join(
+			outputDir,
+			fmt.Sprintf(
+				"%s_%s.wav",
+				safeFilePart(meetingID.String()),
+				safeFilePart(speakers[speakerID][0].Name),
+			),
+		)
+
+		// Concatenate the WAV files properly using FFmpeg.
+		cmd := exec.Command(
+			"ffmpeg",
+			"-y",
+			"-v", "error",
+			"-f", "concat",
+			"-safe", "0",
+			"-i", concatPath,
+			"-c:a", "pcm_s16le",
+			"-ar", "16000",
+			"-ac", "1",
+			outputFile,
+		)
+
+		if output, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf(
+				"concatenate %s audio: %w: %s",
+				speakerID, err, strings.TrimSpace(string(output)),
+			)
+		}
+
+		fmt.Printf(
+			"Created speaker audio: %s (%d segments)\n",
+			outputFile,
+			extractedCount,
+		)
+		diarizationLabel := speakerID
+		speakerName := speakers[speakerID][0].Name
+
+		err := s.GenerateVoiceEmbedding(
+			context.Background(),
+			outputFile,
+			diarizationLabel,
+			speakerName,
+			meetingID,
+			automaticNaming,
+		)
+		if err != nil {
+			return err
+		}
 	}
 
 	return nil
+}
+
+func (s *transcribeService) GenerateVoiceEmbedding(
+	ctx context.Context,
+	voiceAudioPath string,
+	diarizationLabel string,
+	speakerName string,
+	meetingID uuid.UUID,
+	automaticNaming bool,
+) error {
+
+	fmt.Printf(
+		"[voice-embedding] START meeting=%s label=%s name=%s automaticNaming=%v\n",
+		meetingID,
+		diarizationLabel,
+		speakerName,
+		automaticNaming,
+	)
+	outputDir := "speaker_embeddings"
+
+	if err := os.MkdirAll(outputDir, 0755); err != nil {
+		return fmt.Errorf("create embedding directory: %w", err)
+	}
+
+	// Generate the voice embedding.
+	embedding, err := embeddings.RunVoiceEmbedding(voiceAudioPath, outputDir)
+	if err != nil {
+		return fmt.Errorf("generate voice embedding: %w", err)
+	}
+
+	if len(embedding.Embedding) != 192 {
+		return fmt.Errorf(
+			"invalid voice embedding dimensions: expected 192, got %d",
+			len(embedding.Embedding),
+		)
+	}
+
+	// Retrieve the meeting and its organization.
+	meeting, err := s.meetingRepo.GetMeeting(ctx, meetingID)
+	if err != nil {
+		return fmt.Errorf("get meeting: %w", err)
+	}
+
+	organizationID := meeting.OrganizationId
+
+	// Search for similar speakers within the organization.
+	matches, err := s.speakerRepo.FindClosestSpeakerEmbeddings(
+		ctx,
+		repository.FindClosestSpeakerEmbeddingsParams{
+			OrganizationID: organizationID,
+			ModelName:      embedding.Model,
+			Embedding:      embedding.Embedding,
+			Limit:          5,
+		},
+	)
+	if err != nil {
+		return fmt.Errorf("find matching speakers: %w", err)
+	}
+
+	var profileID uuid.UUID
+	matchStatus := "unmatched"
+
+	// Reuse a profile only when a match passes your
+	// calibrated similarity threshold.
+	const maxCosineDistance = 0.25
+
+	fmt.Printf("Match distance: %f\n", matches[0].CosineDistance)
+	if len(matches) > 0 && matches[0].CosineDistance <= maxCosineDistance {
+		profileID = matches[0].SpeakerProfileID
+		matchStatus = "suggested"
+
+		if isValidDisplayName(speakerName) {
+			s.speakerRepo.UpdateSpeakerProfileName(
+				ctx,
+				repository.UpdateSpeakerProfileNameParams{
+					ID:             profileID,
+					OrganizationID: organizationID,
+					DisplayName:    optionalSpeakerName(speakerName),
+				},
+			)
+
+			// Create Participants for the meeting.
+			if err := s.IngestParticipants(ctx, meetingID, speakerName); err != nil {
+				return err
+			}
+		}
+	} else {
+		// Create a new profile when no suitable match exists.
+		profile, err := s.speakerRepo.CreateSpeakerProfile(
+			ctx,
+			repository.CreateSpeakerProfileParams{
+				OrganizationID: organizationID,
+				DisplayName:    optionalSpeakerName(speakerName),
+			},
+		)
+		if err != nil {
+			return fmt.Errorf("create speaker profile: %w", err)
+		}
+		// Create Participants for the meeting.
+		if isValidDisplayName(speakerName) {
+			if err := s.IngestParticipants(ctx, meetingID, speakerName); err != nil {
+				return err
+			}
+		}
+
+		profileID = profile.ID
+	}
+
+	// Save the new embedding against the selected profile.
+	_, err = s.speakerRepo.InsertSpeakerEmbedding(
+		ctx,
+		repository.InsertSpeakerEmbeddingParams{
+			OrganizationID:   organizationID,
+			SpeakerProfileID: profileID,
+			MeetingID:        &meetingID,
+			ModelName:        embedding.Model,
+			ModelVersion:     "1",
+			Embedding:        embedding.Embedding,
+		},
+	)
+	if err != nil {
+		return fmt.Errorf("save speaker embedding: %w", err)
+	}
+
+	// Associate this diarization label with the profile
+	// for the current meeting.
+	_, err = s.speakerRepo.UpsertMeetingSpeaker(
+		ctx,
+		repository.UpsertMeetingSpeakerParams{
+			MeetingID:        meetingID,
+			OrganizationID:   organizationID,
+			DiarizationLabel: diarizationLabel,
+			SpeakerProfileID: &profileID,
+			MatchStatus:      matchStatus,
+		},
+	)
+	if err != nil {
+		return fmt.Errorf("save meeting speaker mapping: %w", err)
+	}
+
+	if automaticNaming {
+		fmt.Println("Automatic Naming Activated...")
+		// Get the persistent speaker profile to obtain its display name.
+		profile, err := s.speakerRepo.GetSpeakerProfile(
+			ctx,
+			profileID,
+			organizationID,
+		)
+		if err != nil {
+			return fmt.Errorf("get speaker profile: %w", err)
+		}
+
+		// Only rename the transcript when a display name is available.
+		if profile.DisplayName != nil && strings.TrimSpace(*profile.DisplayName) != "" {
+			req := UpdateSpeakersRequest{
+				Speakers: map[string]string{
+					diarizationLabel: *profile.DisplayName,
+				},
+			}
+
+			if err := s.UpdateSpeakerNamesOnly(ctx, meetingID, req.Speakers); err != nil {
+				return fmt.Errorf("update transcript speaker names: %w", err)
+			}
+		}
+
+		// Create Participants for the meeting.
+		if isValidDisplayName(*profile.DisplayName) {
+			if err := s.IngestParticipants(ctx, meetingID, *profile.DisplayName); err != nil {
+				return err
+			}
+		}
+		fmt.Println("Naming Automatically successfull!")
+	}
+
+	return nil
+}
+
+func (s *transcribeService) IngestParticipants(
+	ctx context.Context,
+	meetingID uuid.UUID,
+	name string,
+) error {
+	participants, err := s.meetingRepo.ListMeetingParticipants(ctx, meetingID)
+	if err != nil {
+		return fmt.Errorf("list meeting participants: %w", err)
+	}
+
+	for _, participant := range participants {
+		if participant.Name == name {
+			fmt.Printf("Participant already exists: %s\n", name)
+			return nil
+		}
+	}
+
+	_, err = s.meetingRepo.CreateMeetingParticipant(
+		ctx,
+		repository.MeetingParticipant{
+			MeetingID: meetingID,
+			Name:      name,
+			Role:      "participant",
+			JoinedAt:  time.Now(),
+		},
+	)
+	if err != nil {
+		return fmt.Errorf("create meeting participant: %w", err)
+	}
+
+	return nil
+}
+
+func isValidDisplayName(name string) bool {
+	name = strings.TrimSpace(name)
+
+	if name == "" {
+		return false
+	}
+
+	// Diarization labels are not real display names.
+	if strings.HasPrefix(name, "SPEAKER_") {
+		return false
+	}
+
+	return true
+}
+
+func optionalSpeakerName(name string) *string {
+	if name == "" {
+		return nil
+	}
+
+	return &name
 }
 
 func (s *transcribeService) ChatWithTranscript(ctx context.Context, meetingID uuid.UUID, query string) (string, error) {

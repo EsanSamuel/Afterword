@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -27,6 +28,7 @@ type RecordingHandler struct {
 	jobManager    *jobs.JobManager
 	meetBot       *services.GoogleMeetBotService
 	teamsBot      *services.TeamsBotService
+	zoomBot       *services.ZoomBotService
 	Logger        *logClient.Client
 }
 
@@ -47,6 +49,7 @@ func NewRecordingHandler(
 	jobManager *jobs.JobManager,
 	meetBot *services.GoogleMeetBotService,
 	teamsBot *services.TeamsBotService,
+	zoomBot *services.ZoomBotService,
 	Logger *logClient.Client,
 ) *RecordingHandler {
 	return &RecordingHandler{
@@ -58,6 +61,7 @@ func NewRecordingHandler(
 		jobManager:    jobManager,
 		meetBot:       meetBot,
 		teamsBot:      teamsBot,
+		zoomBot:       zoomBot,
 		Logger:        Logger,
 	}
 }
@@ -321,6 +325,7 @@ func (handler *RecordingHandler) MeetingBotRecording(c *gin.Context) {
 	outputPath := filepath.Join(recordingsDir, "meet-"+meetingID.String()+".wav")
 	defer os.Remove(outputPath)
 	defer os.Remove(outputPath + ".webm")
+	// defer os.Remove(outputPath + ".participants.json")
 
 	startedAt := time.Now()
 	if err := handler.meetBot.RunMeetBot(c.Request.Context(), repoRoot, outputPath, meetURL, request.BotName, request.MaxMinutes); err != nil {
@@ -365,6 +370,9 @@ func (handler *RecordingHandler) MeetingBotRecording(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("creating meeting: %v", err)})
 		return
 	}
+
+	// Ingest participants from the bot's sidecar JSON
+	handler.ingestParticipants(c, outputPath, meeting.ID)
 
 	taskInfo, err := handler.jobManager.EnqueueMeetingProcess(c.Request.Context(), jobs.MeetingProcessPayload{
 		MeetingID:        meeting.ID,
@@ -446,6 +454,7 @@ func (handler *RecordingHandler) TeamsBotRecording(c *gin.Context) {
 	outputPath := filepath.Join(recordingsDir, "teams-"+meetingID.String()+".wav")
 	defer os.Remove(outputPath)
 	defer os.Remove(outputPath + ".webm")
+	defer os.Remove(outputPath + ".participants.json")
 
 	startedAt := time.Now()
 	if err := handler.teamsBot.RunTeamsBot(c.Request.Context(), repoRoot, outputPath, teamsURL, request.BotName, request.MaxMinutes); err != nil {
@@ -484,6 +493,9 @@ func (handler *RecordingHandler) TeamsBotRecording(c *gin.Context) {
 		return
 	}
 
+	// Ingest participants from the bot's sidecar JSON
+	handler.ingestParticipants(c, outputPath, meeting.ID)
+
 	taskInfo, err := handler.jobManager.EnqueueMeetingProcess(c.Request.Context(), jobs.MeetingProcessPayload{
 		MeetingID:        meeting.ID,
 		AudioPath:        audio.Path,
@@ -506,4 +518,179 @@ func (handler *RecordingHandler) TeamsBotRecording(c *gin.Context) {
 		"duration_seconds":    audio.Duration.Seconds(),
 		"message":             "Teams recording captured and queued for transcription and summarization",
 	})
+}
+
+func (handler *RecordingHandler) ZoomBotRecording(c *gin.Context) {
+	var request struct {
+		ZoomURL    string `json:"zoom_url" binding:"required"`
+		BotName    string `json:"bot_name"`
+		MaxMinutes int    `json:"max_minutes"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "zoom_url is required"})
+		return
+	}
+
+	zoomURL, err := handler.zoomBot.ValidateZoomURL(request.ZoomURL)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if request.MaxMinutes == 0 {
+		request.MaxMinutes = services.DefaultMeetBotMaxMinutes
+	}
+	if request.MaxMinutes < 1 || request.MaxMinutes > services.MaxMeetBotMaxMinutes {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": fmt.Sprintf("max_minutes must be between 1 and %d", services.MaxMeetBotMaxMinutes),
+		})
+		return
+	}
+	request.BotName = strings.TrimSpace(request.BotName)
+	if request.BotName == "" {
+		request.BotName = services.DefaultMeetBotName
+	}
+
+	organizationID, err := getOrganizationID(c)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+
+	repoRoot, err := handler.zoomBot.FindZoomBotRepoRoot()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	recordingsDir := os.Getenv("RECORDINGS_DIR")
+	if recordingsDir == "" {
+		recordingsDir = filepath.Join(repoRoot, "recordings")
+	} else if !filepath.IsAbs(recordingsDir) {
+		recordingsDir = filepath.Join(repoRoot, recordingsDir)
+	}
+	if err := os.MkdirAll(recordingsDir, 0o755); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("creating recordings directory: %v", err)})
+		return
+	}
+
+	meetingID := uuid.New()
+	outputPath := filepath.Join(recordingsDir, "zoom-"+meetingID.String()+".wav")
+	defer os.Remove(outputPath)
+	defer os.Remove(outputPath + ".webm")
+	defer os.Remove(outputPath + ".participants.json")
+
+	startedAt := time.Now()
+	if err := handler.zoomBot.RunZoomBot(c.Request.Context(), repoRoot, outputPath, zoomURL, request.BotName, request.MaxMinutes); err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("recording Zoom: %v", err)})
+		return
+	}
+	if info, err := os.Stat(outputPath); err != nil || info.IsDir() || info.Size() == 0 {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "Zoom bot finished without producing an audio recording"})
+		return
+	}
+
+	audio, err := handler.audio.ExtractAudio(c.Request.Context(), outputPath)
+	if err != nil {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": fmt.Sprintf("processing Zoom audio: %v", err)})
+		return
+	}
+	if err := os.Remove(outputPath); err != nil && !os.IsNotExist(err) {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("cleaning up Zoom recording: %v", err)})
+		return
+	}
+
+	zoomMeetingID, err := handler.zoomBot.ZoomMeetingID(zoomURL)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("reading Zoom meeting ID: %v", err)})
+		return
+	}
+	meeting, err := handler.meetings.CreateMeetingWithStatus(c.Request.Context(), repository.Meeting{
+		ID:                 meetingID,
+		Title:              "Zoom meeting " + zoomMeetingID,
+		StartedAt:          startedAt,
+		EndedAt:            startedAt.Add(audio.Duration),
+		DurationSeconds:    audio.Duration.Seconds(),
+		AudioPath:          audio.Path,
+		OrganizationId:     organizationID,
+		ProcessingStatus:   "QUEUED",
+		ProcessingProgress: 0,
+		CurrentStep:        "Queued for processing",
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("creating meeting: %v", err)})
+		return
+	}
+
+	handler.ingestParticipants(c, outputPath, meeting.ID)
+	taskInfo, err := handler.jobManager.EnqueueMeetingProcess(c.Request.Context(), jobs.MeetingProcessPayload{
+		MeetingID:        meeting.ID,
+		AudioPath:        audio.Path,
+		WhisperModelPath: os.Getenv("WHISPER_MODEL_PATH"),
+	})
+	if err != nil {
+		_, _ = handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "FAILED", 0, "Failed to enqueue task", err.Error())
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("enqueuing processing task: %v", err)})
+		return
+	}
+
+	c.JSON(http.StatusAccepted, gin.H{
+		"meeting_id":          meeting.ID,
+		"zoom_url":            zoomURL,
+		"status":              "QUEUED",
+		"processing_status":   "QUEUED",
+		"processing_progress": 0,
+		"current_step":        "Queued for processing",
+		"job_id":              taskInfo.ID,
+		"duration_seconds":    audio.Duration.Seconds(),
+		"message":             "Zoom recording captured and queued for transcription and summarization",
+	})
+}
+
+type botParticipantRecord struct {
+	Name     string `json:"name"`
+	Role     string `json:"role"`
+	JoinedAt string `json:"joined_at"`
+	LeftAt   string `json:"left_at,omitempty"`
+}
+
+func (handler *RecordingHandler) ingestParticipants(c *gin.Context, outputPath string, meetingID uuid.UUID) {
+	sidecarPath := outputPath + ".participants.json"
+	data, err := os.ReadFile(sidecarPath)
+	if err != nil {
+		return
+	}
+
+	var participants []botParticipantRecord
+	if err := json.Unmarshal(data, &participants); err != nil {
+		return
+	}
+
+	for _, p := range participants {
+		name := strings.TrimSpace(p.Name)
+		if name == "" {
+			continue
+		}
+		joinedAt := time.Now()
+		if p.JoinedAt != "" {
+			if t, err := time.Parse(time.RFC3339, p.JoinedAt); err == nil {
+				joinedAt = t
+			}
+		}
+		var leftAt time.Time
+		if p.LeftAt != "" {
+			if t, err := time.Parse(time.RFC3339, p.LeftAt); err == nil {
+				leftAt = t
+			}
+		}
+		role := strings.TrimSpace(p.Role)
+		if role == "" {
+			role = "participant"
+		}
+		_, _ = handler.meetings.CreateMeetingParticipant(c.Request.Context(), repository.MeetingParticipant{
+			MeetingID: meetingID,
+			Name:      name,
+			Role:      role,
+			JoinedAt:  joinedAt,
+			LeftAt:    leftAt,
+		})
+	}
 }

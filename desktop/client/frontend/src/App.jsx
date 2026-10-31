@@ -22,6 +22,36 @@ function formatTime(seconds = 0) {
     return `${minutes}:${remaining}`;
 }
 
+function getInitials(name = '') {
+    const parts = name.trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return '?';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
+function getAvatarColor(name = '') {
+    const colors = [
+        '#0087a8', '#0d4f67', '#2563eb', '#7c3aed', '#db2777',
+        '#059669', '#d97706', '#4f46e5', '#0284c7', '#0891b2'
+    ];
+    let hash = 0;
+    for (let i = 0; i < name.length; i++) {
+        hash = name.charCodeAt(i) + ((hash << 5) - hash);
+    }
+    return colors[Math.abs(hash) % colors.length];
+}
+
+function formatParticipantTime(timestamp) {
+    if (!timestamp) return '';
+    try {
+        const d = new Date(timestamp);
+        if (isNaN(d.getTime())) return '';
+        return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    } catch {
+        return '';
+    }
+}
+
 function normalizeMeeting(meeting) {
     const transcript = (meeting.transcript || meeting.transcript_segments || []).map((segment) => ({
         ...segment,
@@ -29,7 +59,7 @@ function normalizeMeeting(meeting) {
         end: segment.end ?? segment.end_time ?? 0,
         speaker: segment.speaker || segment.speaker_id || 'Unknown speaker',
     }));
-    return { ...meeting, transcript, decisions: meeting.decisions || [], action_items: meeting.action_items || [] };
+    return { ...meeting, transcript, decisions: meeting.decisions || [], action_items: meeting.action_items || [], participants: meeting.participants || [] };
 }
 
 // Flags common virtual-loopback devices so the UI can point the user toward them
@@ -118,24 +148,52 @@ function SummaryContent({ summary }) {
 
 // -----------------------------------------------------------------------------
 
+function getInitialTheme() {
+    try {
+        const saved = localStorage.getItem('afterword.theme');
+        if (saved === 'dark' || saved === 'light') return saved;
+        if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+            return 'dark';
+        }
+    } catch {
+        // storage or matchMedia unavailable
+    }
+    return 'light';
+}
+
 // Top-level export: gate the whole app behind a session before anything
 // that talks to protected routes gets a chance to render.
 export default function App() {
+    const [theme, setTheme] = useState(getInitialTheme);
+
+    useEffect(() => {
+        document.documentElement.setAttribute('data-theme', theme);
+        try {
+            localStorage.setItem('afterword.theme', theme);
+        } catch {
+            // ignore
+        }
+    }, [theme]);
+
+    function toggleTheme() {
+        setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+    }
+
     return (
         <AuthProvider>
-            <AuthGate />
+            <AuthGate theme={theme} toggleTheme={toggleTheme} setTheme={setTheme} />
         </AuthProvider>
     );
 }
 
-function AuthGate() {
+function AuthGate({ theme, toggleTheme, setTheme }) {
     const { status } = useAuth();
     if (status === 'loading') return <div className="auth-loading">Loading…</div>;
-    if (status === 'unauthenticated') return <Login />;
-    return <AppShell />;
+    if (status === 'unauthenticated') return <Login theme={theme} toggleTheme={toggleTheme} />;
+    return <AppShell theme={theme} toggleTheme={toggleTheme} setTheme={setTheme} />;
 }
 
-function AppShell() {
+function AppShell({ theme, toggleTheme, setTheme }) {
     const { user, logout } = useAuth();
     const [view, setView] = useState('overview');
     const [meetings, setMeetings] = useState([]);
@@ -145,6 +203,7 @@ function AppShell() {
     const [uploading, setUploading] = useState(false);
     const [meetUrl, setMeetUrl] = useState('');
     const [teamsUrl, setTeamsUrl] = useState('');
+    const [zoomUrl, setZoomUrl] = useState('');
     const [joinBotModalOpen, setJoinBotModalOpen] = useState(false);
     const [selectedBotProvider, setSelectedBotProvider] = useState('google-meet');
     const [joiningBot, setJoiningBot] = useState(false);
@@ -215,8 +274,9 @@ function AppShell() {
             api.transcript.list(selectedId),
             api.meetings.decisions.list(selectedId),
             api.meetings.actionItems.list(selectedId),
-        ]).then(([meeting, transcript, decisions, actionItems]) => {
-            setMeetings((current) => current.map((item) => item.id === selectedId ? normalizeMeeting({ ...item, ...meeting, transcript, decisions, action_items: actionItems }) : item));
+            api.meetings.participants.list(selectedId).catch(() => []),
+        ]).then(([meeting, transcript, decisions, actionItems, participants]) => {
+            setMeetings((current) => current.map((item) => item.id === selectedId ? normalizeMeeting({ ...item, ...meeting, transcript, decisions, action_items: actionItems, participants }) : item));
         }).catch(() => setNotice('Some meeting details could not be loaded.'));
     }, [apiOnline, selectedId]);
 
@@ -310,6 +370,42 @@ function AppShell() {
         }
     }
 
+    async function addParticipant(meetingId, participantData) {
+        if (!participantData?.name?.trim()) return;
+        try {
+            const newParticipant = await api.meetings.participants.create(meetingId, {
+                name: participantData.name.trim(),
+                email: participantData.email?.trim() || undefined,
+                role: participantData.role?.trim() || 'participant',
+                joined_at: participantData.joined_at || new Date().toISOString(),
+            });
+            setMeetings((current) => current.map((item) => {
+                if (item.id !== meetingId) return item;
+                const existing = item.participants || [];
+                return { ...item, participants: [...existing, newParticipant] };
+            }));
+            setNotice(`Added participant ${participantData.name.trim()}.`);
+        } catch (error) {
+            setNotice(error instanceof Error ? `Could not add participant: ${error.message}` : 'Could not add participant.');
+        }
+    }
+
+    async function deleteParticipant(meetingId, participantId) {
+        try {
+            await api.participants.remove(participantId);
+            setMeetings((current) => current.map((item) => {
+                if (item.id !== meetingId) return item;
+                return {
+                    ...item,
+                    participants: (item.participants || []).filter((p) => p.id !== participantId),
+                };
+            }));
+            setNotice('Participant removed.');
+        } catch (error) {
+            setNotice(error instanceof Error ? `Could not remove participant: ${error.message}` : 'Could not remove participant.');
+        }
+    }
+
     async function toggleAction(item) {
         const completed = !item.completed;
         setMeetings((current) => current.map((meeting) => meeting.id !== item.meetingId ? meeting : { ...meeting, action_items: meeting.action_items.map((action) => action.id === item.id ? { ...action, completed } : action) }));
@@ -348,13 +444,14 @@ function AppShell() {
         setNotice('Regenerating AI summary...');
         try {
             await api.recordings.generateAIResults(meeting.id);
-            const [meetingDetails, decisions, actionItems] = await Promise.all([
+            const [meetingDetails, decisions, actionItems, participants] = await Promise.all([
                 api.meetings.get(meeting.id),
                 api.meetings.decisions.list(meeting.id),
                 api.meetings.actionItems.list(meeting.id),
+                api.meetings.participants.list(meeting.id).catch(() => []),
             ]);
             setMeetings((current) => current.map((item) => item.id === meeting.id
-                ? normalizeMeeting({ ...item, ...meetingDetails, decisions, action_items: actionItems })
+                ? normalizeMeeting({ ...item, ...meetingDetails, decisions, action_items: actionItems, participants })
                 : item));
             setNotice('AI summary generated.');
         } catch (error) {
@@ -374,11 +471,12 @@ function AppShell() {
             setNotice('Recording uploaded. Queued for processing...');
 
             const finishMeeting = async () => {
-                const [meetingDetails, transcript, decisions, actionItems] = await Promise.all([
+                const [meetingDetails, transcript, decisions, actionItems, participants] = await Promise.all([
                     api.meetings.get(meetingId),
                     api.transcript.list(meetingId),
                     api.meetings.decisions.list(meetingId),
                     api.meetings.actionItems.list(meetingId),
+                    api.meetings.participants.list(meetingId).catch(() => []),
                 ]);
                 setNotice('Meeting processing completed!');
                 const meeting = normalizeMeeting({
@@ -386,6 +484,7 @@ function AppShell() {
                     transcript,
                     decisions,
                     action_items: actionItems,
+                    participants,
                     title: meetingDetails.title || result.filename || file.name,
                 });
                 setMeetings((current) => [meeting, ...current.filter((m) => m.id !== meeting.id)]);
@@ -458,21 +557,32 @@ function AppShell() {
 
     async function joinMeetingBot(event) {
         event.preventDefault();
-        const isTeams = selectedBotProvider === 'microsoft-teams';
-        const platformName = isTeams ? 'Microsoft Teams' : 'Google Meet';
-        const link = (isTeams ? teamsUrl : meetUrl).trim();
+        const platformNames = {
+            'google-meet': 'Google Meet',
+            'microsoft-teams': 'Microsoft Teams',
+            zoom: 'Zoom',
+        };
+        const platformName = platformNames[selectedBotProvider];
+        const link = ({
+            'google-meet': meetUrl,
+            'microsoft-teams': teamsUrl,
+            zoom: zoomUrl,
+        })[selectedBotProvider].trim();
         if (!link || joiningBot) return;
 
         setJoiningBot(true);
         setNotice(`${platformName} bot is joining and recording. This may take until the meeting ends...`);
         try {
-            const result = isTeams
-                ? await api.recordings.joinTeams(link)
-                : await api.recordings.joinMeet(link);
+            const result = await ({
+                'google-meet': () => api.recordings.joinMeet(link),
+                'microsoft-teams': () => api.recordings.joinTeams(link),
+                zoom: () => api.recordings.joinZoom(link),
+            })[selectedBotProvider]();
             setApiOnline(true);
             setJoiningBot(false);
             setJoinBotModalOpen(false);
-            if (isTeams) setTeamsUrl('');
+            if (selectedBotProvider === 'microsoft-teams') setTeamsUrl('');
+            else if (selectedBotProvider === 'zoom') setZoomUrl('');
             else setMeetUrl('');
             setNotice(`${platformName} recording captured. Transcription and AI processing are queued.`);
             try {
@@ -493,17 +603,19 @@ function AppShell() {
                         setNotice(`Meeting processing failed: ${status.error_message || 'Unknown error'}`);
                     } else if (status.processing_status === 'COMPLETED') {
                         clearInterval(meetProgressTimerRef.current);
-                        const [details, transcript, decisions, actionItems] = await Promise.all([
+                        const [details, transcript, decisions, actionItems, participants] = await Promise.all([
                             api.meetings.get(result.meeting_id),
                             api.transcript.list(result.meeting_id),
                             api.meetings.decisions.list(result.meeting_id),
                             api.meetings.actionItems.list(result.meeting_id),
+                            api.meetings.participants.list(result.meeting_id).catch(() => []),
                         ]);
                         const completedMeeting = normalizeMeeting({
                             ...details,
                             transcript,
                             decisions,
                             action_items: actionItems,
+                            participants,
                         });
                         setMeetings((current) => [completedMeeting, ...current.filter((item) => item.id !== completedMeeting.id)]);
                         setNotice('Meeting transcription and AI results are ready.');
@@ -683,16 +795,47 @@ function AppShell() {
                 <div className="brand"><span className="brand-mark">T</span><span>Techyz</span></div>
                 <div className="workspace-label">PERSONAL WORKSPACE</div>
                 <nav>{navItems.map((item) => <button className={`nav-item ${view === item.id || (view === 'detail' && item.id === 'meetings') ? 'active' : ''}`} key={item.id} onClick={() => setView(item.id)}><span className="nav-glyph">{item.glyph}</span>{item.label}</button>)}</nav>
-                <div className="sidebar-bottom"><div className="status-line"><span className={`status-dot ${apiOnline ? 'online' : ''}`}></span>{apiOnline ? 'Service connected' : 'Backend unavailable'}</div><div className="profile"><span>{(user?.name || workspaceName) ? (user?.name || workspaceName).slice(0, 2).toUpperCase() : 'LW'}</span><div><strong>{user?.name || workspaceName || 'Local workspace'}</strong><small>{user?.email || (workspaceName ? 'Local profile' : 'No account required')}</small></div><button className="logout-button" onClick={logout}>LOG OUT</button></div></div>
+                <div className="sidebar-bottom">
+                    <div className="status-line">
+                        <span className={`status-dot ${apiOnline ? 'online' : ''}`}></span>
+                        {apiOnline ? 'Service connected' : 'Backend unavailable'}
+                    </div>
+                    <div className="profile">
+                        <span>{(user?.name || workspaceName) ? (user?.name || workspaceName).slice(0, 2).toUpperCase() : 'LW'}</span>
+                        <div>
+                            <strong title={user?.name || workspaceName || 'Local workspace'}>
+                                {user?.name || workspaceName || 'Local workspace'}
+                            </strong>
+                            <small title={user?.email || (workspaceName ? 'Local profile' : 'No account required')}>
+                                {user?.email || (workspaceName ? 'Local profile' : 'No account required')}
+                            </small>
+                        </div>
+                        <button className="logout-button" onClick={logout}>LOG OUT</button>
+                    </div>
+                </div>
             </aside>
             <main className="main-content">
-                <header className="topbar"><div className="breadcrumbs">Local workspace <span>/</span> {view === 'detail' ? selectedMeeting?.title : view === 'overview' ? 'Overview' : view === 'actions' ? 'Action items' : view === 'settings' ? 'Settings' : 'Meetings'}</div><div className="topbar-actions"><button className="icon-button" aria-label="Search">⌕</button><button className="keyboard-hint">Ctrl K</button></div></header>
+                <header className="topbar">
+                    <div className="breadcrumbs">{user.organization ? user.organization : 'Local workspace'} <span>/</span> {view === 'detail' ? selectedMeeting?.title : view === 'overview' ? 'Overview' : view === 'actions' ? 'Action items' : view === 'settings' ? 'Settings' : 'Meetings'}</div>
+                    <div className="topbar-actions">
+                        <button
+                            className="theme-toggle-btn"
+                            onClick={toggleTheme}
+                            aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                            title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                        >
+                            {theme === 'dark' ? '☀️' : '🌙'}
+                        </button>
+                        <button className="icon-button" aria-label="Search">⌕</button>
+                        <button className="keyboard-hint">Ctrl K</button>
+                    </div>
+                </header>
                 {notice && <div className="notice">{notice}<button onClick={() => setNotice('')}>Dismiss</button></div>}
                 <div className="page-wrap">
                     {view === 'overview' && <Overview meetings={meetings} openActions={openActions} onOpenMeeting={openMeeting} onUpload={() => fileInput.current?.click()} onRecord={toggleRecording} onJoinWithBot={() => setJoinBotModalOpen(true)} recording={recording} recordingSeconds={recordingSeconds} workspaceName={user?.name || workspaceName} />}
                     {view === 'meetings' && <MeetingLibrary meetings={filteredMeetings} query={query} setQuery={setQuery} onOpenMeeting={openMeeting} onUpload={() => fileInput.current?.click()} onRecord={toggleRecording} onJoinWithBot={() => setJoinBotModalOpen(true)} recording={recording} recordingSeconds={recordingSeconds} onRefresh={loadMeetingsFromDatabase} />}
                     {view === 'actions' && <ActionView items={actionItems} onToggle={toggleAction} onOpenMeeting={openMeeting} />}
-                    {view === 'settings' && <Settings apiBaseUrl={apiBaseUrl} apiOnline={apiOnline} workspaceName={workspaceName} onSaveApiBaseUrl={saveApiBaseUrl} onSaveWorkspaceName={saveWorkspaceName} audioDevices={audioDevices} microphoneDeviceId={microphoneDeviceId} onSaveMicrophoneDevice={saveMicrophoneDevice} />}
+                    {view === 'settings' && <Settings apiBaseUrl={apiBaseUrl} apiOnline={apiOnline} workspaceName={workspaceName} onSaveApiBaseUrl={saveApiBaseUrl} onSaveWorkspaceName={saveWorkspaceName} audioDevices={audioDevices} microphoneDeviceId={microphoneDeviceId} onSaveMicrophoneDevice={saveMicrophoneDevice} theme={theme} onSaveTheme={setTheme} />}
                     {view === 'detail' && selectedMeeting && <>
                         <MeetingAudio meeting={selectedMeeting} />
                         <MeetingDetail
@@ -708,6 +851,8 @@ function AppShell() {
                             onGenerateSummary={() => regenerateSummary(selectedMeeting)}
                             generatingSummary={generatingSummary}
                             onDelete={() => deleteMeeting(selectedMeeting)}
+                            onAddParticipant={addParticipant}
+                            onDeleteParticipant={deleteParticipant}
                         />
                         <SpeakerEditor meeting={selectedMeeting} onSave={renameSpeakers} />
                     </>}
@@ -719,6 +864,8 @@ function AppShell() {
                     onMeetUrlChange={setMeetUrl}
                     teamsUrl={teamsUrl}
                     onTeamsUrlChange={setTeamsUrl}
+                    zoomUrl={zoomUrl}
+                    onZoomUrlChange={setZoomUrl}
                     onClose={() => {
                         if (!joiningBot) setJoinBotModalOpen(false);
                     }}
@@ -751,11 +898,32 @@ function Overview({ meetings, openActions, onOpenMeeting, onUpload, onRecord, on
     </>;
 }
 
-function MeetingCard({ meeting, index, onClick }) { return <button className={`meeting-card card-${index}`} onClick={onClick}><div className="card-top"><span className="waveform"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span>{formatDuration(meeting.duration_seconds)}</span></div><h3>{meeting.title}</h3><p>{getSummaryExcerpt(meeting.summary) || 'Transcript and meeting insights are ready to review.'}</p><div className="card-footer"><span>{meeting.date || new Date(meeting.started_at).toLocaleDateString()}</span><span className="arrow">↗</span></div></button>; }
+function MeetingCard({ meeting, index, onClick }) {
+    const participantCount = meeting.participants?.length || 0;
+    return <button className={`meeting-card card-${index}`} onClick={onClick}>
+        <div className="card-top">
+            <span className="waveform"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+            <span className="card-top-meta">
+                {participantCount > 0 && (
+                    <span className="card-participant-badge" title={`${participantCount} participant${participantCount === 1 ? '' : 's'}`}>
+                        👥 {participantCount}
+                    </span>
+                )}
+                <span>{formatDuration(meeting.duration_seconds)}</span>
+            </span>
+        </div>
+        <h3>{meeting.title}</h3>
+        <p>{getSummaryExcerpt(meeting.summary) || 'Transcript and meeting insights are ready to review.'}</p>
+        <div className="card-footer">
+            <span>{meeting.date || new Date(meeting.started_at).toLocaleDateString()}</span>
+            <span className="arrow">↗</span>
+        </div>
+    </button>;
+}
 
-function MeetingLibrary({ meetings, query, setQuery, onOpenMeeting, onUpload, onRecord, onJoinWithBot, recording, recordingSeconds, onRefresh }) { return <><PageIntro eyebrow="MEETING LIBRARY" title="All meetings"><div className="intro-actions"><RecordingButton onRecord={onRecord} recording={recording} recordingSeconds={recordingSeconds} /><button className="record-button" onClick={onJoinWithBot}>Join with bot</button><button className="primary-button" onClick={onUpload}><span>+</span> Import recording</button></div></PageIntro><div className="library-toolbar"><div className="search-field"><span>⌕</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search meetings" /><kbd>⌘ F</kbd></div><div className="library-tools"><span className="result-count">{meetings.length} conversations</span><button className="refresh-button" onClick={onRefresh}>Refresh database</button></div></div><div className="library-list">{meetings.map((meeting) => <button className="library-row" key={meeting.id} onClick={() => onOpenMeeting(meeting.id)}><span className="row-date">{meeting.date || new Date(meeting.started_at).toLocaleDateString()}</span><span className="row-title"><strong>{meeting.title}</strong><small>{getSummaryExcerpt(meeting.summary) || 'No summary available yet.'}</small></span><span className="row-duration">{formatDuration(meeting.duration_seconds)}</span><span className="row-arrow">→</span></button>)}</div>{!meetings.length && <div className="empty-state large">No meetings match that search.</div>}</>; }
+function MeetingLibrary({ meetings, query, setQuery, onOpenMeeting, onUpload, onRecord, onJoinWithBot, recording, recordingSeconds, onRefresh }) { return <><PageIntro eyebrow="MEETING LIBRARY" title="All meetings"><div className="intro-actions"><RecordingButton onRecord={onRecord} recording={recording} recordingSeconds={recordingSeconds} /><button className="record-button" onClick={onJoinWithBot}>Join with bot</button><button className="primary-button" onClick={onUpload}><span>+</span> Import recording</button></div></PageIntro><div className="library-toolbar"><div className="search-field"><span>⌕</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search meetings" /><kbd>⌘ F</kbd></div><div className="library-tools"><span className="result-count">{meetings.length} conversations</span><button className="refresh-button" onClick={onRefresh}>Refresh database</button></div></div><div className="library-list">{meetings.map((meeting) => <button className="library-row" key={meeting.id} onClick={() => onOpenMeeting(meeting.id)}><span className="row-date">{meeting.date || new Date(meeting.started_at).toLocaleDateString()}</span><span className="row-title"><strong>{meeting.title}</strong><small>{getSummaryExcerpt(meeting.summary) || 'No summary available yet.'}</small></span><span className="row-duration">{formatDuration(meeting.duration_seconds)}{meeting.participants?.length > 0 && <small className="row-participants-count"> · {meeting.participants.length} attendee{meeting.participants.length === 1 ? '' : 's'}</small>}</span><span className="row-arrow">→</span></button>)}</div>{!meetings.length && <div className="empty-state large">No meetings match that search.</div>}</>; }
 
-function JoinBotModal({ meetUrl, onMeetUrlChange, teamsUrl, onTeamsUrlChange, onClose, onJoin, joining, selectedProvider, onSelectProvider }) {
+function JoinBotModal({ meetUrl, onMeetUrlChange, teamsUrl, onTeamsUrlChange, zoomUrl, onZoomUrlChange, onClose, onJoin, joining, selectedProvider, onSelectProvider }) {
     function handleKeyDown(event) {
         if (event.key === 'Escape' && !joining) onClose();
     }
@@ -779,6 +947,11 @@ function JoinBotModal({ meetUrl, onMeetUrlChange, teamsUrl, onTeamsUrlChange, on
                     <span className="bot-provider-copy"><strong>Microsoft Teams</strong><small>Join and record with the Teams bot</small></span>
                     <span className="bot-provider-state">{selectedProvider === 'microsoft-teams' ? 'Selected' : 'Available'}</span>
                 </button>
+                <button className={`bot-provider ${selectedProvider === 'zoom' ? 'selected' : ''}`} type="button" onClick={() => onSelectProvider('zoom')} disabled={joining}>
+                    <span className="bot-provider-icon zoom-icon">Z</span>
+                    <span className="bot-provider-copy"><strong>Zoom</strong><small>Join and record with the Zoom bot</small></span>
+                    <span className="bot-provider-state">{selectedProvider === 'zoom' ? 'Selected' : 'Available'}</span>
+                </button>
             </div>
             {selectedProvider === 'google-meet' && <form className="bot-join-form" onSubmit={onJoin}>
                 <label htmlFor="meet-url">Google Meet link</label>
@@ -788,6 +961,11 @@ function JoinBotModal({ meetUrl, onMeetUrlChange, teamsUrl, onTeamsUrlChange, on
             {selectedProvider === 'microsoft-teams' && <form className="bot-join-form" onSubmit={onJoin}>
                 <label htmlFor="teams-url">Microsoft Teams link</label>
                 <input id="teams-url" type="url" value={teamsUrl} onChange={(event) => onTeamsUrlChange(event.target.value)} placeholder="https://teams.microsoft.com/l/meetup-join/…" required disabled={joining} autoFocus />
+                <button className="primary-button" type="submit" disabled={joining}>{joining ? 'Joining and recording…' : 'Join and record'}</button>
+            </form>}
+            {selectedProvider === 'zoom' && <form className="bot-join-form" onSubmit={onJoin}>
+                <label htmlFor="zoom-url">Zoom meeting link</label>
+                <input id="zoom-url" type="url" value={zoomUrl} onChange={(event) => onZoomUrlChange(event.target.value)} placeholder="https://zoom.us/j/123456789" required disabled={joining} autoFocus />
                 <button className="primary-button" type="submit" disabled={joining}>{joining ? 'Joining and recording…' : 'Join and record'}</button>
             </form>}
             {joining && <p className="bot-modal-wait">The bot is working. Keep this window open until it has joined and finished recording.</p>}
@@ -809,8 +987,62 @@ function SpeakerEditor({ meeting, onSave }) {
         setDraft(Object.fromEntries(speakers.map((speaker) => [speaker.id, speaker.label])));
     }, [meeting.id, meeting.transcript]);
 
+    const participants = meeting.participants || [];
+
+    function handleParticipantSelect(speakerId, participantName) {
+        if (!participantName) return;
+        setDraft((current) => ({ ...current, [speakerId]: participantName }));
+    }
+
     if (!speakers.length) return null;
-    return <section className="panel speaker-panel"><div className="panel-heading"><div><div className="eyebrow">SPEAKER MANAGEMENT</div><h3>Rename speakers</h3></div><span className="subtle-label">IDs stay stable</span></div><p className="settings-copy">Names change how speakers are displayed; backend speaker identifiers remain unchanged.</p>{speakers.map((speaker) => <label className="speaker-field" key={speaker.id}><span>{speaker.id}</span><input value={draft[speaker.id] || ''} onChange={(event) => setDraft((current) => ({ ...current, [speaker.id]: event.target.value }))} /></label>)}<button className="primary-button" onClick={() => onSave(meeting.id, Object.fromEntries(Object.entries(draft).map(([id, name]) => [id, name.trim() || id])))}>Save speaker names</button></section>;
+    return (
+        <section className="panel speaker-panel">
+            <div className="panel-heading">
+                <div>
+                    <div className="eyebrow">SPEAKER MANAGEMENT</div>
+                    <h3>Rename speakers</h3>
+                </div>
+                <span className="subtle-label">IDs stay stable</span>
+            </div>
+            <p className="settings-copy">
+                Names change how speakers are displayed; backend speaker identifiers remain unchanged.
+                {participants.length > 0 && ' Use the dropdown to quickly assign a participant, or type a custom name.'}
+            </p>
+            {speakers.map((speaker) => (
+                <div className="speaker-field" key={speaker.id}>
+                    <span className="speaker-id-label">{speaker.id}</span>
+                    <div className="speaker-assign-controls">
+                        {participants.length > 0 && (
+                            <select
+                                className="speaker-participant-select"
+                                value={participants.find((p) => p.name === draft[speaker.id])?.name || ''}
+                                onChange={(e) => handleParticipantSelect(speaker.id, e.target.value)}
+                            >
+                                <option value="">— Assign participant —</option>
+                                {participants.map((p) => (
+                                    <option key={p.id || p.name} value={p.name}>
+                                        {p.name}{p.role ? ` (${p.role})` : ''}
+                                    </option>
+                                ))}
+                            </select>
+                        )}
+                        <input
+                            className="speaker-name-input"
+                            value={draft[speaker.id] || ''}
+                            placeholder="Custom name…"
+                            onChange={(event) => setDraft((current) => ({ ...current, [speaker.id]: event.target.value }))}
+                        />
+                    </div>
+                </div>
+            ))}
+            <button
+                className="primary-button"
+                onClick={() => onSave(meeting.id, Object.fromEntries(Object.entries(draft).map(([id, name]) => [id, name.trim() || id])))}
+            >
+                Save speaker names
+            </button>
+        </section>
+    );
 }
 
 function MeetingAudio({ meeting }) {
@@ -832,14 +1064,48 @@ function MeetingAudio({ meeting }) {
     return <div className="audio-player"><div className="eyebrow">MEETING AUDIO</div><audio ref={audioRef} controls preload="metadata" src={getMeetingAudioUrl(meeting.id)} /><small>Click a transcript timestamp to jump to that moment.</small></div>;
 }
 
-function MeetingDetail({ meeting, onBack, onToggle, editingTitle, titleDraft, onBeginTitleEdit, onTitleDraftChange, onSaveTitle, onCancelTitleEdit, onGenerateSummary, generatingSummary, onDelete }) {
+function MeetingDetail({
+    meeting,
+    onBack,
+    onToggle,
+    editingTitle,
+    titleDraft,
+    onBeginTitleEdit,
+    onTitleDraftChange,
+    onSaveTitle,
+    onCancelTitleEdit,
+    onGenerateSummary,
+    generatingSummary,
+    onDelete,
+    onAddParticipant,
+    onDeleteParticipant,
+}) {
+    const [showAddParticipant, setShowAddParticipant] = useState(false);
+    const [newParticipantName, setNewParticipantName] = useState('');
+    const [newParticipantEmail, setNewParticipantEmail] = useState('');
+    const [newParticipantRole, setNewParticipantRole] = useState('');
+
+    function handleCreateParticipant(e) {
+        e.preventDefault();
+        if (!newParticipantName.trim()) return;
+        onAddParticipant?.(meeting.id, {
+            name: newParticipantName.trim(),
+            email: newParticipantEmail.trim(),
+            role: newParticipantRole.trim() || 'participant',
+        });
+        setNewParticipantName('');
+        setNewParticipantEmail('');
+        setNewParticipantRole('');
+        setShowAddParticipant(false);
+    }
+
     return <>
         <button className="back-button" onClick={onBack}>← Back to meetings</button>
         <div className="detail-heading">
             <div>
                 <div className="eyebrow">{meeting.date || 'CAPTURED MEETING'}</div>
                 {editingTitle ? <div className="title-editor"><input className="meeting-title-input" value={titleDraft} onChange={(event) => onTitleDraftChange(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') onSaveTitle(); if (event.key === 'Escape') onCancelTitleEdit(); }} autoFocus /><button className="title-save-button" onClick={onSaveTitle}>Save</button><button className="title-cancel-button" onClick={onCancelTitleEdit}>Cancel</button></div> : <div className="title-line"><h1>{meeting.title}</h1><button className="edit-title-button" onClick={onBeginTitleEdit} aria-label="Edit meeting name" title="Edit meeting name">Edit</button></div>}
-                <p className="detail-meta">{formatDuration(meeting.duration_seconds)} <span>·</span> {meeting.transcript?.length || 0} transcript segments <span>·</span> {meeting.action_items?.length || 0} action items</p>
+                <p className="detail-meta">{formatDuration(meeting.duration_seconds)} <span>·</span> {meeting.transcript?.length || 0} transcript segments <span>·</span> {meeting.action_items?.length || 0} action items <span>·</span> {meeting.participants?.length || 0} participants</p>
             </div>
             <div className="detail-header-actions">
                 <button className="icon-danger-button" onClick={onDelete} aria-label="Delete meeting" title="Delete meeting">
@@ -873,6 +1139,100 @@ function MeetingDetail({ meeting, onBack, onToggle, editingTitle, titleDraft, on
                 {meeting.transcript?.length ? meeting.transcript.map((segment, index) => <div className="transcript-line" key={`${segment.start}-${index}`}><button className="timestamp">{formatTime(segment.start)}</button><div><strong>{segment.speaker?.replace('SPEAKER_', 'Speaker ')}</strong><p>{segment.text}</p></div></div>) : <div className="empty-state">Transcript segments will appear here after processing.</div>}
             </div>
             <aside className="detail-side">
+                <div className="panel participants-panel">
+                    <div className="panel-heading">
+                        <div>
+                            <div className="eyebrow">ATTENDEES</div>
+                            <h3>Participants</h3>
+                        </div>
+                        <div className="panel-heading-actions">
+                            <span className="count-badge">{meeting.participants?.length || 0}</span>
+                            <button
+                                className="panel-add-btn"
+                                onClick={() => setShowAddParticipant(!showAddParticipant)}
+                                title={showAddParticipant ? 'Close' : 'Add participant'}
+                                aria-label="Add participant"
+                            >
+                                {showAddParticipant ? '✕' : '+'}
+                            </button>
+                        </div>
+                    </div>
+
+                    {showAddParticipant && (
+                        <form className="add-participant-form" onSubmit={handleCreateParticipant}>
+                            <input
+                                className="participant-input"
+                                placeholder="Name (required)"
+                                value={newParticipantName}
+                                onChange={(e) => setNewParticipantName(e.target.value)}
+                                required
+                                autoFocus
+                            />
+                            <div className="participant-form-row">
+                                <input
+                                    className="participant-input"
+                                    placeholder="Email (optional)"
+                                    type="email"
+                                    value={newParticipantEmail}
+                                    onChange={(e) => setNewParticipantEmail(e.target.value)}
+                                />
+                                <input
+                                    className="participant-input"
+                                    placeholder="Role (e.g. Host, Speaker)"
+                                    value={newParticipantRole}
+                                    onChange={(e) => setNewParticipantRole(e.target.value)}
+                                />
+                            </div>
+                            <div className="participant-form-buttons">
+                                <button type="submit" className="participant-submit-btn">Add participant</button>
+                                <button type="button" className="participant-cancel-btn" onClick={() => setShowAddParticipant(false)}>Cancel</button>
+                            </div>
+                        </form>
+                    )}
+
+                    <div className="participant-list">
+                        {meeting.participants?.map((participant) => (
+                            <div className="participant-row" key={participant.id || participant.name}>
+                                <div
+                                    className="participant-avatar"
+                                    style={{ backgroundColor: getAvatarColor(participant.name) }}
+                                >
+                                    {getInitials(participant.name)}
+                                </div>
+                                <div className="participant-meta">
+                                    <div className="participant-name-row">
+                                        <strong className="participant-name">{participant.name}</strong>
+                                        {participant.role && (
+                                            <span className="participant-role-pill">{participant.role}</span>
+                                        )}
+                                    </div>
+                                    {(participant.email || participant.joined_at) && (
+                                        <div className="participant-subtext">
+                                            {participant.email && <span>{participant.email}</span>}
+                                            {participant.email && participant.joined_at && <span> · </span>}
+                                            {participant.joined_at && (
+                                                <span>Joined {formatParticipantTime(participant.joined_at)}</span>
+                                            )}
+                                        </div>
+                                    )}
+                                </div>
+                                {onDeleteParticipant && participant.id && (
+                                    <button
+                                        className="participant-remove-btn"
+                                        onClick={() => onDeleteParticipant(meeting.id, participant.id)}
+                                        title={`Remove ${participant.name}`}
+                                        aria-label={`Remove ${participant.name}`}
+                                    >
+                                        ×
+                                    </button>
+                                )}
+                            </div>
+                        ))}
+                    </div>
+                    {!meeting.participants?.length && !showAddParticipant && (
+                        <div className="empty-state">No participants recorded yet.</div>
+                    )}
+                </div>
                 <div className="panel">
                     <div className="panel-heading"><div><div className="eyebrow">FOLLOW THROUGH</div><h3>Action items</h3></div><span className="count-badge">{meeting.action_items?.length || 0}</span></div>
                     {meeting.action_items?.map((item) => <ActionRow key={item.id} item={{ ...item, meetingId: meeting.id, meetingTitle: meeting.title }} onToggle={onToggle} />)}
@@ -1002,12 +1362,43 @@ function OrganizationMembers() {
     </section>;
 }
 
-function Settings({ apiBaseUrl, apiOnline, workspaceName, onSaveApiBaseUrl, onSaveWorkspaceName, audioDevices, microphoneDeviceId, onSaveMicrophoneDevice }) {
+function Settings({ apiBaseUrl, apiOnline, workspaceName, onSaveApiBaseUrl, onSaveWorkspaceName, audioDevices, microphoneDeviceId, onSaveMicrophoneDevice, theme, onSaveTheme }) {
     const [draftUrl, setDraftUrl] = useState(apiBaseUrl);
     const [draftName, setDraftName] = useState(workspaceName);
     return <>
         <PageIntro eyebrow="APPLICATION SETTINGS" title="Settings" />
         <div className="settings-grid">
+            <section className="panel settings-panel">
+                <div className="eyebrow">APPEARANCE</div>
+                <h3>Theme preference</h3>
+                <p className="settings-copy">
+                    Choose your interface appearance. You can also quickly toggle between light and dark anytime using the sun/moon button in the top navigation bar.
+                </p>
+                <div className="theme-options">
+                    <button
+                        type="button"
+                        className={`theme-option-btn ${theme === 'light' ? 'active' : ''}`}
+                        onClick={() => onSaveTheme('light')}
+                    >
+                        <span className="theme-option-icon">☀️</span>
+                        <div>
+                            <strong>Light mode</strong>
+                            <small>Clean daylight palette</small>
+                        </div>
+                    </button>
+                    <button
+                        type="button"
+                        className={`theme-option-btn ${theme === 'dark' ? 'active' : ''}`}
+                        onClick={() => onSaveTheme('dark')}
+                    >
+                        <span className="theme-option-icon">🌙</span>
+                        <div>
+                            <strong>Dark mode</strong>
+                            <small>Sleek midnight palette</small>
+                        </div>
+                    </button>
+                </div>
+            </section>
             <section className="panel settings-panel"><div className="eyebrow">LOCAL PROFILE</div><h3>Workspace identity</h3><p className="settings-copy">Optional. This name stays on this computer and is only used for the greeting and local workspace label.</p><label className="settings-label" htmlFor="workspace-name">Your name</label><input id="workspace-name" className="settings-input" value={draftName} onChange={(event) => setDraftName(event.target.value)} placeholder="Leave blank for a private workspace" /><button className="primary-button" onClick={() => onSaveWorkspaceName(draftName)}>Save local name</button></section><section className="panel settings-panel"><div className="eyebrow">BACKEND</div><h3>Connection</h3><p className="settings-copy">The desktop app sends recordings and meeting queries to your configured local service.</p><label className="settings-label" htmlFor="api-url">API base URL</label><input id="api-url" className="settings-input" value={draftUrl} onChange={(event) => setDraftUrl(event.target.value)} /><div className="connection-state"><span className={`status-dot ${apiOnline ? 'online' : ''}`}></span>{apiOnline ? 'Connected' : 'Unavailable'}<span className="connection-url">{apiBaseUrl}</span></div><button className="primary-button" onClick={() => onSaveApiBaseUrl(draftUrl)}>Save and test connection</button></section>
             <section className="panel settings-panel">
                 <div className="eyebrow">AUDIO INPUT</div>

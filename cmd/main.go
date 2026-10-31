@@ -60,16 +60,19 @@ func main() {
 	meetingRepository := repository.NewMeetingRepository(dbPool)
 	transcriptRepository := repository.NewTranscriptRepository(dbPool)
 	vectorRepository := repository.NewVectorRepository(dbPool)
+	speakerRepository := repository.NewSpeakerRepository(dbPool)
 
 	// services
 	fileService := services.NewFileService(storageDir, maxSize)
 	audioService := services.NewAudioService("", 5*time.Minute)
 	meetBotService := services.NewGoogleMeetBotService()
 	teamsBotService := services.NewTeamsBotService()
-	transcribeService := services.NewTranscribeService(llmService, vectorRepository, transcriptRepository, cfg.Transcription)
+	zoomBotService := services.NewZoomBotService()
+	transcribeService := services.NewTranscribeService(llmService, vectorRepository, transcriptRepository, meetingRepository, speakerRepository, cfg.Transcription)
 	meetingService := dbservices.NewMeetingService(meetingRepository)
 	transcriptService := dbservices.NewTranscriptService(transcriptRepository)
 	authService := dbservices.NewAuthService(dbPool, authRepository)
+	//speakerService := dbservices.NewSpeakerService(speakerRepository)
 
 	// background asynchronous processing via Asynq & Redis
 	jobManager := jobs.NewJobManager(cfg, transcribeService, meetingService, transcriptService, LOGGER)
@@ -82,7 +85,7 @@ func main() {
 
 	// handlers
 	authHandler := handlers.NewAuthHandler(authService)
-	recordingHandler := handlers.NewRecordingHandler(fileService, audioService, transcribeService, meetingService, transcriptService, jobManager, meetBotService, teamsBotService, LOGGER)
+	recordingHandler := handlers.NewRecordingHandler(fileService, audioService, transcribeService, meetingService, transcriptService, jobManager, meetBotService, teamsBotService, zoomBotService, LOGGER)
 	meetingHandler := handlers.NewMeetingHandler(meetingService)
 	transcriptHandler := handlers.NewTranscriptHandler(transcriptService, transcribeService)
 
@@ -91,3 +94,5 @@ func main() {
 		panic(err)
 	}
 }
+
+// migrate -path internal/db/migrations -database "env" up

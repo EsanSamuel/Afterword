@@ -195,6 +195,13 @@ func (jm *JobManager) handleMeetingProcess(ctx context.Context, t *asynq.Task) e
 		}
 	}
 
+	// Extract speaker audio segment
+	var automaticNaming bool = true
+	fmt.Println("Extracting speaker audio in job...", automaticNaming)
+	if err := jm.transcription.ExtractSpeakerAudio(meetingID, automaticNaming); err != nil {
+		return fail("Extracting speaker audio failed", err)
+	}
+
 	// 5. Summarization & Action Items
 	_, _ = jm.meetings.UpdateMeetingProcessingStatus(ctx, meetingID, "SUMMARIZING", 80, "Generating summary, decisions, and action items", "")
 	chunks := jm.transcription.ChunkTranscript(mergedSegments, 180.0, meetingID)

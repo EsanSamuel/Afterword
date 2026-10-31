@@ -16,10 +16,12 @@ SELECT
     u.password_hash,
     u.is_active,
     om.organization_id,
+    o.name AS organization_name,
     om.role
 FROM
     users u
     JOIN organization_members om ON om.user_id = u.id
+    JOIN organizations o ON o.id = om.organization_id
 WHERE
     u.id = $1
 LIMIT
@@ -84,6 +86,16 @@ VALUES
 RETURNING
     *;
 
+-- name: GetOrganization :one
+SELECT
+    *
+FROM
+    organizations
+WHERE
+    id = $1
+LIMIT
+    1;
+
 -- name: GetSessionUser :one
 SELECT
     u.id AS user_id,
@@ -91,11 +103,13 @@ SELECT
     u.name,
     u.is_active,
     om.organization_id,
+    o.name AS organization_name,
     om.role
 FROM
     sessions s
     JOIN users u ON u.id = s.user_id
     JOIN organization_members om ON om.user_id = u.id
+    JOIN organizations o ON o.id = om.organization_id
 WHERE
     s.token_hash = $1
     AND s.expires_at > NOW()

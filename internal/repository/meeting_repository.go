@@ -46,6 +46,17 @@ type MeetingActionItem struct {
 	CreatedAt        time.Time `json:"created_at"`
 }
 
+type MeetingParticipant struct {
+	ID        uuid.UUID `json:"id"`
+	MeetingID uuid.UUID `json:"meeting_id"`
+	Name      string    `json:"name"`
+	Email     string    `json:"email"`
+	Role      string    `json:"role"`
+	JoinedAt  time.Time `json:"joined_at"`
+	LeftAt    time.Time `json:"left_at,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
 type MeetingRepository interface {
 	// Meetings
 	CreateMeeting(ctx context.Context, m Meeting) (Meeting, error)
@@ -75,6 +86,13 @@ type MeetingRepository interface {
 	MarkActionItemIncomplete(ctx context.Context, id uuid.UUID) (MeetingActionItem, error)
 	DeleteMeetingActionItem(ctx context.Context, id uuid.UUID) error
 	DeleteMeetingActionItems(ctx context.Context, meetingID uuid.UUID) error
+
+	// Participants
+	CreateMeetingParticipant(ctx context.Context, p MeetingParticipant) (MeetingParticipant, error)
+	GetMeetingParticipant(ctx context.Context, id uuid.UUID) (MeetingParticipant, error)
+	ListMeetingParticipants(ctx context.Context, meetingID uuid.UUID) ([]MeetingParticipant, error)
+	DeleteMeetingParticipant(ctx context.Context, id uuid.UUID) error
+	DeleteMeetingParticipants(ctx context.Context, meetingID uuid.UUID) error
 }
 
 type meetingRepository struct {
@@ -383,5 +401,63 @@ func actionItemFromRow(row sqlc.MeetingActionItem) MeetingActionItem {
 		TimestampSeconds: row.TimestampSeconds,
 		Completed:        row.Completed,
 		CreatedAt:        row.CreatedAt.Time,
+	}
+}
+
+// ---- Participants ----
+
+func (r *meetingRepository) CreateMeetingParticipant(ctx context.Context, p MeetingParticipant) (MeetingParticipant, error) {
+	row, err := r.q.CreateMeetingParticipant(ctx, sqlc.CreateMeetingParticipantParams{
+		MeetingID: pgtype.UUID{Bytes: p.MeetingID, Valid: true},
+		Name:      p.Name,
+		Email:     pgtype.Text{String: p.Email, Valid: p.Email != ""},
+		Role:      p.Role,
+		JoinedAt:  pgtype.Timestamptz{Time: p.JoinedAt, Valid: !p.JoinedAt.IsZero()},
+		LeftAt:    pgtype.Timestamptz{Time: p.LeftAt, Valid: !p.LeftAt.IsZero()},
+	})
+	if err != nil {
+		return MeetingParticipant{}, err
+	}
+	return participantFromRow(row), nil
+}
+
+func (r *meetingRepository) GetMeetingParticipant(ctx context.Context, id uuid.UUID) (MeetingParticipant, error) {
+	row, err := r.q.GetMeetingParticipant(ctx, pgtype.UUID{Bytes: id, Valid: true})
+	if err != nil {
+		return MeetingParticipant{}, err
+	}
+	return participantFromRow(row), nil
+}
+
+func (r *meetingRepository) ListMeetingParticipants(ctx context.Context, meetingID uuid.UUID) ([]MeetingParticipant, error) {
+	rows, err := r.q.ListMeetingParticipants(ctx, pgtype.UUID{Bytes: meetingID, Valid: true})
+	if err != nil {
+		return nil, err
+	}
+	participants := make([]MeetingParticipant, len(rows))
+	for i, row := range rows {
+		participants[i] = participantFromRow(row)
+	}
+	return participants, nil
+}
+
+func (r *meetingRepository) DeleteMeetingParticipant(ctx context.Context, id uuid.UUID) error {
+	return r.q.DeleteMeetingParticipant(ctx, pgtype.UUID{Bytes: id, Valid: true})
+}
+
+func (r *meetingRepository) DeleteMeetingParticipants(ctx context.Context, meetingID uuid.UUID) error {
+	return r.q.DeleteMeetingParticipants(ctx, pgtype.UUID{Bytes: meetingID, Valid: true})
+}
+
+func participantFromRow(row sqlc.MeetingParticipant) MeetingParticipant {
+	return MeetingParticipant{
+		ID:        uuid.UUID(row.ID.Bytes),
+		MeetingID: uuid.UUID(row.MeetingID.Bytes),
+		Name:      row.Name,
+		Email:     row.Email.String,
+		Role:      row.Role,
+		JoinedAt:  row.JoinedAt.Time,
+		LeftAt:    row.LeftAt.Time,
+		CreatedAt: row.CreatedAt.Time,
 	}
 }

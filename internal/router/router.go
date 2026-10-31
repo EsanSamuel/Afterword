@@ -58,6 +58,7 @@ func New(
 	protected.POST("/recordings", recordingHandler.Create)
 	protected.POST("/recordings/meet", recordingHandler.MeetingBotRecording)
 	protected.POST("/recordings/teams", recordingHandler.TeamsBotRecording)
+	protected.POST("/recordings/zoom", recordingHandler.ZoomBotRecording)
 	protected.POST("/recordings/:id/generate-ai-results", recordingHandler.GenerateAIResults)
 
 	// meeting routes
@@ -93,6 +94,13 @@ func New(
 	protected.GET("/transcript-segments/:id", transcriptHandler.GetTranscriptSegment)
 	protected.PUT("/transcript-segments/:id", transcriptHandler.UpdateTranscriptSegment)
 	protected.DELETE("/transcript-segments/:id", transcriptHandler.DeleteTranscriptSegment)
+
+	// participant routes
+	protected.POST("/meetings/:id/participants", meetingHandler.CreateMeetingParticipant)
+	protected.GET("/meetings/:id/participants", meetingHandler.ListMeetingParticipants)
+	protected.DELETE("/meetings/:id/participants", meetingHandler.DeleteMeetingParticipants)
+	protected.GET("/participants/:id", meetingHandler.GetMeetingParticipant)
+	protected.DELETE("/participants/:id", meetingHandler.DeleteMeetingParticipant)
 
 	return router
 }

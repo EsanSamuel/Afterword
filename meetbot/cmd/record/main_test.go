@@ -66,3 +66,20 @@ func TestParseConfigFromFlagSetUsesEnvDefaults(t *testing.T) {
 		t.Fatalf("MeetingURL = %q", cfg.MeetingURL)
 	}
 }
+
+func TestDetectPlatformSupportsZoom(t *testing.T) {
+	for _, meetingURL := range []string{
+		"https://zoom.us/j/123456789?pwd=abc",
+		"https://us02web.zoom.us/wc/join/123456789",
+		"https://app.zoom.us/wc/123456789/join",
+	} {
+		pf := detectPlatform(meetingURL)
+		if pf == nil {
+			t.Errorf("detectPlatform(%q) returned nil", meetingURL)
+			continue
+		}
+		if pf.name != "Zoom" {
+			t.Errorf("detectPlatform(%q).name = %q, want Zoom", meetingURL, pf.name)
+		}
+	}
+}
