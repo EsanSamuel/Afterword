@@ -737,6 +737,7 @@ Rules:
 13. For every action item, use the timestamp of the transcript segment where the task was assigned or agreed upon.
 14. Timestamps must be returned in seconds as a number.
 15. Do not create timestamps that are not present in the transcript.
+16. If they is a speaker name eg. "John Doe" in a transcript segment then use it instead of speaker identifiers
 
 Transcript: %v`, formattedChunks)
 

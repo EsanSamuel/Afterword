@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"example.com/internal/config"
@@ -195,16 +196,56 @@ func (jm *JobManager) handleMeetingProcess(ctx context.Context, t *asynq.Task) e
 		}
 	}
 
-	// Extract speaker audio segment
-	var automaticNaming bool = true
-	fmt.Println("Extracting speaker audio in job...", automaticNaming)
+	// Extract speaker audio and perform automatic speaker naming.
+	automaticNaming := true
+
+	fmt.Println("Extracting speaker audio...", automaticNaming)
+
 	if err := jm.transcription.ExtractSpeakerAudio(meetingID, automaticNaming); err != nil {
 		return fail("Extracting speaker audio failed", err)
 	}
 
+	// Load the updated transcript containing recognized speaker names.
+	meetingFile := fmt.Sprintf("%s_transcript.json", meetingID)
+	meetingFilePath := filepath.Join("transcripts", meetingFile)
+
+	// Default to the original transcript.
+	transcriptForSummary := mergedSegments
+
+	data, err := os.ReadFile(meetingFilePath)
+	if err != nil {
+		fmt.Printf("Could not read updated transcript: %v. Using original transcript.\n", err)
+	} else {
+		var updatedTranscript []services.MergedSegment
+
+		if err := json.Unmarshal(data, &updatedTranscript); err != nil {
+			fmt.Printf("Could not unmarshal updated transcript: %v. Using original transcript.\n", err)
+		} else if len(updatedTranscript) > 0 {
+			transcriptForSummary = updatedTranscript
+			fmt.Println("Using updated transcript with speaker names.")
+		} else {
+			fmt.Println("Updated transcript is empty. Using original transcript.")
+		}
+	}
+
+	fmt.Printf("Loaded %d transcript segments for summarization\n", len(transcriptForSummary))
+
 	// 5. Summarization & Action Items
-	_, _ = jm.meetings.UpdateMeetingProcessingStatus(ctx, meetingID, "SUMMARIZING", 80, "Generating summary, decisions, and action items", "")
-	chunks := jm.transcription.ChunkTranscript(mergedSegments, 180.0, meetingID)
+	_, _ = jm.meetings.UpdateMeetingProcessingStatus(
+		ctx,
+		meetingID,
+		"SUMMARIZING",
+		80,
+		"Generating summary, decisions, and action items",
+		"",
+	)
+
+	chunks := jm.transcription.ChunkTranscript(
+		transcriptForSummary,
+		180.0,
+		meetingID,
+	)
+
 	summarizationResult, err := jm.transcription.SummarizeTranscripts(chunks, meetingID.String(), meetingID)
 	if err != nil {
 		return fail("Summarizing transcript failed", err)
