@@ -11,6 +11,22 @@ const navItems = [
     { id: 'settings', label: 'Settings', glyph: '⚙' },
 ];
 
+function formatTodayDate() {
+    return new Date().toLocaleDateString('en-US', {
+        weekday: 'long',
+        month: 'long',
+        day: 'numeric',
+        year: 'numeric'
+    });
+}
+
+function getGreeting() {
+    const hour = new Date().getHours();
+    if (hour < 12) return 'Good morning';
+    if (hour < 17) return 'Good afternoon';
+    return 'Good evening';
+}
+
 function formatDuration(seconds = 0) {
     const minutes = Math.floor(seconds / 60);
     return `${minutes} min`;
@@ -219,6 +235,7 @@ function AppShell({ theme, toggleTheme, setTheme }) {
         () => localStorage.getItem('afterword.microphoneDeviceId') || ''
     );
     const [generatingSummary, setGeneratingSummary] = useState(false);
+    const [retryingTranscriptPersistence, setRetryingTranscriptPersistence] = useState(false);
     const fileInput = useRef(null);
     const recorderRef = useRef(null);
     const streamRef = useRef(null);
@@ -458,6 +475,24 @@ function AppShell({ theme, toggleTheme, setTheme }) {
             setNotice(error instanceof Error ? `Could not generate AI summary: ${error.message}` : 'Could not generate AI summary.');
         }
         setGeneratingSummary(false);
+    }
+
+    async function retryTranscriptPersistence(meeting) {
+        if (!meeting) return;
+        setRetryingTranscriptPersistence(true);
+        setNotice('Syncing transcript segments from the saved file...');
+        try {
+            await api.meetings.retryTranscriptPersistence(meeting.id);
+            const transcript = await api.transcript.list(meeting.id);
+            setMeetings((current) => current.map((item) => item.id === meeting.id
+                ? normalizeMeeting({ ...item, transcript })
+                : item));
+            setNotice(`Transcript sync completed. ${transcript.length} segments are saved.`);
+        } catch (error) {
+            setNotice(error instanceof Error ? `Could not sync transcript: ${error.message}` : 'Could not sync transcript.');
+        } finally {
+            setRetryingTranscriptPersistence(false);
+        }
     }
 
     async function processRecording(file) {
@@ -850,6 +885,8 @@ function AppShell({ theme, toggleTheme, setTheme }) {
                             onCancelTitleEdit={() => setEditingMeetingTitle(false)}
                             onGenerateSummary={() => regenerateSummary(selectedMeeting)}
                             generatingSummary={generatingSummary}
+                            onRetryTranscriptPersistence={() => retryTranscriptPersistence(selectedMeeting)}
+                            retryingTranscriptPersistence={retryingTranscriptPersistence}
                             onDelete={() => deleteMeeting(selectedMeeting)}
                             onAddParticipant={addParticipant}
                             onDeleteParticipant={deleteParticipant}
@@ -890,7 +927,7 @@ function RecordingButton({ onRecord, recording, recordingSeconds }) {
 function Overview({ meetings, openActions, onOpenMeeting, onUpload, onRecord, onJoinWithBot, recording, recordingSeconds, workspaceName }) {
     const totalMinutes = Math.round(meetings.reduce((sum, meeting) => sum + (meeting.duration_seconds || 0), 0) / 60);
     return <>
-        <PageIntro eyebrow="Monday, September 21, 2026" title={workspaceName ? `Good morning, ${workspaceName}.` : 'Good morning.'}><div className="intro-actions"><RecordingButton onRecord={onRecord} recording={recording} recordingSeconds={recordingSeconds} /><button className="record-button" onClick={onJoinWithBot}>Join with bot</button><button className="primary-button" onClick={onUpload}><span>+</span> Import recording</button></div></PageIntro>
+        <PageIntro eyebrow={formatTodayDate()} title={workspaceName ? `${getGreeting()}, ${workspaceName}.` : `${getGreeting()}.`}><div className="intro-actions"><RecordingButton onRecord={onRecord} recording={recording} recordingSeconds={recordingSeconds} /><button className="record-button bot-button" onClick={onJoinWithBot}><svg className="bot-btn-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="11" width="18" height="10" rx="2" /><circle cx="12" cy="5" r="2" /><path d="M12 7v4" /><line x1="8" y1="16" x2="8" y2="16" strokeWidth="3" /><line x1="16" y1="16" x2="16" y2="16" strokeWidth="3" /></svg>Join with bot</button><button className="primary-button" onClick={onUpload}><span>+</span> Import recording</button></div></PageIntro>
         <section className="hero-panel"><div><div className="eyebrow warm">YOUR MEETING MEMORY</div><h2>Make every conversation<br /><em>move things forward.</em></h2><p>Transcripts, decisions, and next steps in one quiet place.</p></div><div className="hero-stats"><div><strong>{meetings.length}</strong><span>Meetings captured</span></div><div><strong>{totalMinutes}<small>m</small></strong><span>Conversation indexed</span></div></div></section>
         <div className="section-heading"><div><div className="eyebrow">RECENTLY CAPTURED</div><h2>Your meetings</h2></div><button className="text-button" onClick={() => document.querySelector('.nav-item:nth-child(2)')?.click()}>View all <span>→</span></button></div>
         {meetings.length ? <div className="meeting-grid">{meetings.slice(0, 3).map((meeting, index) => <MeetingCard key={meeting.id} meeting={meeting} index={index} onClick={() => onOpenMeeting(meeting.id)} />)}</div> : <div className="empty-state large">No meetings yet. Start a recording or import one to create your first meeting.</div>}
@@ -921,7 +958,7 @@ function MeetingCard({ meeting, index, onClick }) {
     </button>;
 }
 
-function MeetingLibrary({ meetings, query, setQuery, onOpenMeeting, onUpload, onRecord, onJoinWithBot, recording, recordingSeconds, onRefresh }) { return <><PageIntro eyebrow="MEETING LIBRARY" title="All meetings"><div className="intro-actions"><RecordingButton onRecord={onRecord} recording={recording} recordingSeconds={recordingSeconds} /><button className="record-button" onClick={onJoinWithBot}>Join with bot</button><button className="primary-button" onClick={onUpload}><span>+</span> Import recording</button></div></PageIntro><div className="library-toolbar"><div className="search-field"><span>⌕</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search meetings" /><kbd>⌘ F</kbd></div><div className="library-tools"><span className="result-count">{meetings.length} conversations</span><button className="refresh-button" onClick={onRefresh}>Refresh database</button></div></div><div className="library-list">{meetings.map((meeting) => <button className="library-row" key={meeting.id} onClick={() => onOpenMeeting(meeting.id)}><span className="row-date">{meeting.date || new Date(meeting.started_at).toLocaleDateString()}</span><span className="row-title"><strong>{meeting.title}</strong><small>{getSummaryExcerpt(meeting.summary) || 'No summary available yet.'}</small></span><span className="row-duration">{formatDuration(meeting.duration_seconds)}{meeting.participants?.length > 0 && <small className="row-participants-count"> · {meeting.participants.length} attendee{meeting.participants.length === 1 ? '' : 's'}</small>}</span><span className="row-arrow">→</span></button>)}</div>{!meetings.length && <div className="empty-state large">No meetings match that search.</div>}</>; }
+function MeetingLibrary({ meetings, query, setQuery, onOpenMeeting, onUpload, onRecord, onJoinWithBot, recording, recordingSeconds, onRefresh }) { return <><PageIntro eyebrow="MEETING LIBRARY" title="All meetings"><div className="intro-actions"><RecordingButton onRecord={onRecord} recording={recording} recordingSeconds={recordingSeconds} /><button className="record-button bot-button" onClick={onJoinWithBot}><svg className="bot-btn-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="11" width="18" height="10" rx="2" /><circle cx="12" cy="5" r="2" /><path d="M12 7v4" /><line x1="8" y1="16" x2="8" y2="16" strokeWidth="3" /><line x1="16" y1="16" x2="16" y2="16" strokeWidth="3" /></svg>Join with bot</button><button className="primary-button" onClick={onUpload}><span>+</span> Import recording</button></div></PageIntro><div className="library-toolbar"><div className="search-field"><span>⌕</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search meetings" /><kbd>⌘ F</kbd></div><div className="library-tools"><span className="result-count">{meetings.length} conversations</span><button className="refresh-button" onClick={onRefresh}>Refresh database</button></div></div><div className="library-list">{meetings.map((meeting) => <button className="library-row" key={meeting.id} onClick={() => onOpenMeeting(meeting.id)}><span className="row-date">{meeting.date || new Date(meeting.started_at).toLocaleDateString()}</span><span className="row-title"><strong>{meeting.title}</strong><small>{getSummaryExcerpt(meeting.summary) || 'No summary available yet.'}</small></span><span className="row-duration">{formatDuration(meeting.duration_seconds)}{meeting.participants?.length > 0 && <small className="row-participants-count"> · {meeting.participants.length} attendee{meeting.participants.length === 1 ? '' : 's'}</small>}</span><span className="row-arrow">→</span></button>)}</div>{!meetings.length && <div className="empty-state large">No meetings match that search.</div>}</>; }
 
 function JoinBotModal({ meetUrl, onMeetUrlChange, teamsUrl, onTeamsUrlChange, zoomUrl, onZoomUrlChange, onClose, onJoin, joining, selectedProvider, onSelectProvider }) {
     function handleKeyDown(event) {
@@ -1076,6 +1113,8 @@ function MeetingDetail({
     onCancelTitleEdit,
     onGenerateSummary,
     generatingSummary,
+    onRetryTranscriptPersistence,
+    retryingTranscriptPersistence,
     onDelete,
     onAddParticipant,
     onDeleteParticipant,
@@ -1135,7 +1174,17 @@ function MeetingDetail({
         </section>
         <div className="detail-grid">
             <div className="transcript-panel">
-                <div className="panel-heading"><div><div className="eyebrow">CONVERSATION</div><h3>Transcript</h3></div><button className="text-button">Export <span>↓</span></button></div>
+                <div className="panel-heading">
+                    <div><div className="eyebrow">CONVERSATION</div><h3>Transcript</h3></div>
+                    <div className="panel-heading-actions">
+                        {!String(meeting.id).startsWith('demo-') && (
+                            <button className="text-button" onClick={onRetryTranscriptPersistence} disabled={retryingTranscriptPersistence}>
+                                {retryingTranscriptPersistence ? 'Syncing…' : 'Sync from saved file'}
+                            </button>
+                        )}
+                        <button className="text-button">Export <span>↓</span></button>
+                    </div>
+                </div>
                 {meeting.transcript?.length ? meeting.transcript.map((segment, index) => <div className="transcript-line" key={`${segment.start}-${index}`}><button className="timestamp">{formatTime(segment.start)}</button><div><strong>{segment.speaker?.replace('SPEAKER_', 'Speaker ')}</strong><p>{segment.text}</p></div></div>) : <div className="empty-state">Transcript segments will appear here after processing.</div>}
             </div>
             <aside className="detail-side">

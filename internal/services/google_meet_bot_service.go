@@ -16,7 +16,7 @@ import (
 const (
 	DefaultMeetBotName       = "Techyz Notetaker"
 	DefaultMeetBotAttachURL  = "http://127.0.0.1:9222"
-	DefaultMeetBotMaxMinutes = 10
+	DefaultMeetBotMaxMinutes = 120
 	MaxMeetBotMaxMinutes     = 1440
 )
 

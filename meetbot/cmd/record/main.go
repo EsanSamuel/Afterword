@@ -64,7 +64,7 @@ const (
 	zoomPrejoinTimeout = 2 * time.Minute
 	defaultBotName     = "Techyz Notetaker"
 	defaultOutputWAV   = "meeting.wav"
-	defaultMaxMinutes  = 60
+	defaultMaxMinutes  = 120
 	defaultLobbyMin    = 10
 	defaultDebugDir    = "debug"
 	bindingName        = "__sendChunk"
@@ -1293,7 +1293,7 @@ func parseConfig() *RecorderConfig {
 	fs.SetOutput(io.Discard)
 	attach := fs.String("attach", "", "attach to a running Chrome/Edge, e.g. http://127.0.0.1:9222 (default: launch Chrome)")
 	out := fs.String("out", "", "output WAV file (default: meeting.wav, env: MEETBOT_OUTPUT)")
-	maxMin := fs.Int("max", 0, "stop after this many minutes (default: 10, env: MEETBOT_MAX_MINUTES)")
+	maxMin := fs.Int("max", 0, "stop after this many minutes (default: 120, env: MEETBOT_MAX_MINUTES)")
 	lobbyMin := fs.Int("lobby-timeout", 0, "lobby/admission timeout in minutes (default: 10, env: MEETBOT_LOBBY_TIMEOUT)")
 	headless := fs.Bool("headless", false, "run browser in headless mode (env: MEETBOT_HEADLESS)")
 	browserPath := fs.String("browser-path", "", "path to Chrome/Edge executable (env: MEETBOT_BROWSER_PATH)")

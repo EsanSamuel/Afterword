@@ -59,7 +59,7 @@ flowchart LR
    ```
 
    `meet_url` is required. `bot_name` defaults to `Techyz Notetaker`.
-   `max_minutes` defaults to 10 and must be between 1 and 1440.
+   `max_minutes` defaults to 120 and must be between 1 and 1440.
    Microsoft Teams requests use `/recordings/teams` and `teams_url`; Zoom
    requests use `/recordings/zoom` and `zoom_url`. Zoom accepts HTTPS meeting
    links on `zoom.us` or `zoom.com` and their subdomains, and normalizes them
@@ -166,7 +166,7 @@ From the repository root, the recorder can be started independently:
 go run ./meetbot/cmd/record `
   -attach http://127.0.0.1:9222 `
   -out meeting.wav `
-  -max 10 `
+  -max 120 `
   "https://meet.google.com/abc-defg-hij" `
   "Techyz Notetaker"
 ```

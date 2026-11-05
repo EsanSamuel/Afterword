@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -22,6 +23,7 @@ import (
 	"example.com/internal/llm"
 	"example.com/internal/repository"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/pgvector/pgvector-go"
 )
@@ -158,6 +160,8 @@ type TranscribeService interface {
 	SummaryAllSummaryChunks(summaries []string) (string, error)
 	ChatWithTranscript(ctx context.Context, meetingID uuid.UUID, query string) (string, error)
 	GenerateTranscriptFromLocalFile(ctx context.Context, meetingID uuid.UUID) ([]MergedSegment, error)
+	RetryTranscriptPersistence(ctx context.Context, meetingID uuid.UUID) error
+	persistTranscriptSegments(ctx context.Context, meetingID uuid.UUID, transcript []MergedSegment) error
 }
 
 type transcribeService struct {
@@ -912,22 +916,29 @@ func (s *transcribeService) UpdateSpeakerNamesOnly(
 	meetingFilePath := filepath.Join("transcripts", meetingFile)
 
 	data, err := os.ReadFile(meetingFilePath)
-	if err == nil {
-		var transcriptFile []UpdateTranscriptSegmentSpeaker
-		if err := json.Unmarshal(data, &transcriptFile); err == nil {
-			for i := range transcriptFile {
-				speakerID := transcriptFile[i].Speaker
-				if name, ok := speakers[transcriptFile[i].Speaker]; ok {
-					transcriptFile[i].SpeakerID = speakerID
-					transcriptFile[i].Speaker = name
-				}
-			}
-			if indent, err := json.MarshalIndent(transcriptFile, "", "  "); err == nil {
-				_ = os.WriteFile(meetingFilePath, indent, 0644)
-			}
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
 		}
-
+		return fmt.Errorf("read transcript cache: %w", err)
 	}
+	var transcriptFile []UpdateTranscriptSegmentSpeaker
+	if err := json.Unmarshal(data, &transcriptFile); err != nil {
+		return fmt.Errorf("decode transcript cache: %w", err)
+	}
+	for i := range transcriptFile {
+		if name, ok := speakers[transcriptFile[i].SpeakerID]; ok {
+			transcriptFile[i].Speaker = name
+		}
+	}
+	updatedData, err := json.MarshalIndent(transcriptFile, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode transcript cache: %w", err)
+	}
+	if err := os.WriteFile(meetingFilePath, updatedData, 0644); err != nil {
+		return fmt.Errorf("write transcript cache: %w", err)
+	}
+
 	return nil
 }
 
@@ -966,6 +977,10 @@ func safeFilePart(s string) string {
 }
 
 func (s *transcribeService) ExtractSpeakerAudio(meetingID uuid.UUID, automaticNaming bool) error {
+	return s.extractSpeakerAudio(context.Background(), meetingID, automaticNaming)
+}
+
+func (s *transcribeService) extractSpeakerAudio(ctx context.Context, meetingID uuid.UUID, automaticNaming bool) error {
 	meetingFile := fmt.Sprintf(
 		"%s_transcript.json",
 		meetingID,
@@ -981,7 +996,7 @@ func (s *transcribeService) ExtractSpeakerAudio(meetingID uuid.UUID, automaticNa
 	fmt.Printf("[speaker-audio] transcript path=%s\n",
 		meetingFilePath)
 
-	meeting, err := s.meetingRepo.GetMeeting(context.Background(), meetingID)
+	meeting, err := s.meetingRepo.GetMeeting(ctx, meetingID)
 	if err != nil {
 		return fmt.Errorf("get meeting: %w", err)
 	}
@@ -1092,7 +1107,7 @@ func (s *transcribeService) ExtractSpeakerAudio(meetingID uuid.UUID, automaticNa
 			)
 
 			// Extract this speaker's segment from the original recording.
-			cmd := exec.Command(
+			cmd := exec.CommandContext(ctx,
 				"ffmpeg",
 				"-y",
 				"-v", "error",
@@ -1149,7 +1164,7 @@ func (s *transcribeService) ExtractSpeakerAudio(meetingID uuid.UUID, automaticNa
 		)
 
 		// Concatenate the WAV files properly using FFmpeg.
-		cmd := exec.Command(
+		cmd := exec.CommandContext(ctx,
 			"ffmpeg",
 			"-y",
 			"-v", "error",
@@ -1178,7 +1193,7 @@ func (s *transcribeService) ExtractSpeakerAudio(meetingID uuid.UUID, automaticNa
 		speakerName := speakers[speakerID][0].Name
 
 		err := s.GenerateVoiceEmbedding(
-			context.Background(),
+			ctx,
 			outputFile,
 			diarizationLabel,
 			speakerName,
@@ -1201,6 +1216,39 @@ func (s *transcribeService) GenerateVoiceEmbedding(
 	meetingID uuid.UUID,
 	automaticNaming bool,
 ) error {
+
+	meeting, err := s.meetingRepo.GetMeeting(ctx, meetingID)
+	if err != nil {
+		return fmt.Errorf("get meeting: %w", err)
+	}
+	organizationID := meeting.OrganizationId
+
+	existingSpeaker, err := s.speakerRepo.GetMeetingSpeaker(ctx, meetingID, diarizationLabel)
+	if err == nil {
+		if existingSpeaker.SpeakerProfileID == nil {
+			return nil
+		}
+		if automaticNaming {
+			profile, err := s.speakerRepo.GetSpeakerProfile(ctx, *existingSpeaker.SpeakerProfileID, organizationID)
+			if err != nil {
+				return fmt.Errorf("get existing speaker profile: %w", err)
+			}
+			if profile.DisplayName != nil && isValidDisplayName(*profile.DisplayName) {
+				if err := s.UpdateSpeakerNamesOnly(ctx, meetingID, map[string]string{
+					diarizationLabel: *profile.DisplayName,
+				}); err != nil {
+					return fmt.Errorf("update transcript speaker name: %w", err)
+				}
+				if err := s.IngestParticipants(ctx, meetingID, *profile.DisplayName); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("get existing meeting speaker: %w", err)
+	}
 
 	fmt.Printf(
 		"[voice-embedding] START meeting=%s label=%s name=%s automaticNaming=%v\n",
@@ -1229,13 +1277,6 @@ func (s *transcribeService) GenerateVoiceEmbedding(
 	}
 
 	// Retrieve the meeting and its organization.
-	meeting, err := s.meetingRepo.GetMeeting(ctx, meetingID)
-	if err != nil {
-		return fmt.Errorf("get meeting: %w", err)
-	}
-
-	organizationID := meeting.OrganizationId
-
 	// Search for similar speakers within the organization.
 	matches, err := s.speakerRepo.FindClosestSpeakerEmbeddings(
 		ctx,
@@ -1243,55 +1284,75 @@ func (s *transcribeService) GenerateVoiceEmbedding(
 			OrganizationID: organizationID,
 			ModelName:      embedding.Model,
 			Embedding:      embedding.Embedding,
-			Limit:          5,
+			Limit:          20,
 		},
 	)
 	if err != nil {
 		return fmt.Errorf("find matching speakers: %w", err)
 	}
 
+	meetingSpeakers, err := s.speakerRepo.ListMeetingSpeakers(ctx, meetingID, organizationID)
+	if err != nil {
+		return fmt.Errorf("list meeting speakers: %w", err)
+	}
+	usedProfiles := meetingSpeakerProfileIDs(meetingSpeakers)
+
 	var profileID uuid.UUID
 	matchStatus := "unmatched"
 
-	// Reuse a profile only when a match passes your
-	// calibrated similarity threshold.
+	// Reuse a profile only when a match passes the similarity
+	// threshold and is not already assigned in this meeting.
 	const maxCosineDistance = 0.25
 
-	fmt.Printf("Match distance: %f\n", matches[0].CosineDistance)
-	if len(matches) > 0 && matches[0].CosineDistance <= maxCosineDistance {
-		profileID = matches[0].SpeakerProfileID
+	if len(matches) > 0 {
+		fmt.Printf("Match distance: %f\n", matches[0].CosineDistance)
+	}
+
+	if matchedProfileID, ok := firstUnusedSpeakerMatch(matches, usedProfiles, maxCosineDistance); ok {
+		profileID = matchedProfileID
 		matchStatus = "suggested"
 
-		if isValidDisplayName(speakerName) {
-			s.speakerRepo.UpdateSpeakerProfileName(
+		profile, err := s.speakerRepo.GetSpeakerProfile(ctx, profileID, organizationID)
+		if err != nil {
+			return fmt.Errorf("get matched speaker profile: %w", err)
+		}
+
+		nameToUse := ""
+		if profile.DisplayName != nil && isValidDisplayName(*profile.DisplayName) {
+			nameToUse = strings.TrimSpace(*profile.DisplayName)
+		} else if displayName := optionalSpeakerName(speakerName); displayName != nil {
+			if _, err := s.speakerRepo.UpdateSpeakerProfileName(
 				ctx,
 				repository.UpdateSpeakerProfileNameParams{
 					ID:             profileID,
 					OrganizationID: organizationID,
-					DisplayName:    optionalSpeakerName(speakerName),
+					DisplayName:    displayName,
 				},
-			)
+			); err != nil {
+				return fmt.Errorf("set speaker profile name: %w", err)
+			}
+			nameToUse = *displayName
+		}
 
-			// Create Participants for the meeting.
-			if err := s.IngestParticipants(ctx, meetingID, speakerName); err != nil {
+		if nameToUse != "" {
+			if err := s.IngestParticipants(ctx, meetingID, nameToUse); err != nil {
 				return err
 			}
 		}
 	} else {
-		// Create a new profile when no suitable match exists.
+		displayName := optionalSpeakerName(speakerName)
 		profile, err := s.speakerRepo.CreateSpeakerProfile(
 			ctx,
 			repository.CreateSpeakerProfileParams{
 				OrganizationID: organizationID,
-				DisplayName:    optionalSpeakerName(speakerName),
+				DisplayName:    displayName,
 			},
 		)
 		if err != nil {
 			return fmt.Errorf("create speaker profile: %w", err)
 		}
-		// Create Participants for the meeting.
-		if isValidDisplayName(speakerName) {
-			if err := s.IngestParticipants(ctx, meetingID, speakerName); err != nil {
+		if displayName != nil {
+			if err := s.IngestParticipants(ctx, meetingID, *displayName); err != nil {
 				return err
 			}
 		}
@@ -1343,11 +1404,11 @@ func (s *transcribeService) GenerateVoiceEmbedding(
 			return fmt.Errorf("get speaker profile: %w", err)
 		}
 
-		// Only rename the transcript when a display name is available.
-		if profile.DisplayName != nil && strings.TrimSpace(*profile.DisplayName) != "" {
+		// Only rename the transcript when a real display name is available.
+		if profile.DisplayName != nil && isValidDisplayName(*profile.DisplayName) {
 			req := UpdateSpeakersRequest{
 				Speakers: map[string]string{
-					diarizationLabel: *profile.DisplayName,
+					diarizationLabel: strings.TrimSpace(*profile.DisplayName),
 				},
 			}
 
@@ -1357,7 +1418,7 @@ func (s *transcribeService) GenerateVoiceEmbedding(
 		}
 
 		// Create Participants for the meeting.
-		if isValidDisplayName(*profile.DisplayName) {
+		if profile.DisplayName != nil && isValidDisplayName(*profile.DisplayName) {
 			if err := s.IngestParticipants(ctx, meetingID, *profile.DisplayName); err != nil {
 				return err
 			}
@@ -1409,7 +1470,7 @@ func isValidDisplayName(name string) bool {
 	}
 
 	// Diarization labels are not real display names.
-	if strings.HasPrefix(name, "SPEAKER_") {
+	if strings.HasPrefix(strings.ToUpper(name), "SPEAKER_") {
 		return false
 	}
 
@@ -1417,11 +1478,43 @@ func isValidDisplayName(name string) bool {
 }
 
 func optionalSpeakerName(name string) *string {
-	if name == "" {
+	name = strings.TrimSpace(name)
+	if !isValidDisplayName(name) {
 		return nil
 	}
 
 	return &name
+}
+
+func meetingSpeakerProfileIDs(speakers []repository.MeetingSpeaker) map[uuid.UUID]struct{} {
+	used := make(map[uuid.UUID]struct{}, len(speakers))
+	for _, speaker := range speakers {
+		if speaker.SpeakerProfileID != nil {
+			used[*speaker.SpeakerProfileID] = struct{}{}
+		}
+	}
+	return used
+}
+
+func firstUnusedSpeakerMatch(
+	matches []repository.SpeakerEmbeddingMatch,
+	usedProfileIDs map[uuid.UUID]struct{},
+	maxCosineDistance float64,
+) (uuid.UUID, bool) {
+	for _, match := range matches {
+		if match.CosineDistance > maxCosineDistance {
+			break
+		}
+		if match.SpeakerProfileID == uuid.Nil {
+			continue
+		}
+		if _, used := usedProfileIDs[match.SpeakerProfileID]; used {
+			continue
+		}
+		return match.SpeakerProfileID, true
+	}
+
+	return uuid.Nil, false
 }
 
 func (s *transcribeService) ChatWithTranscript(ctx context.Context, meetingID uuid.UUID, query string) (string, error) {
@@ -1493,4 +1586,66 @@ func (s *transcribeService) GenerateTranscriptFromLocalFile(ctx context.Context,
 	}
 
 	return transcriptFile, nil
+}
+
+func (s *transcribeService) RetryTranscriptPersistence(ctx context.Context, meetingID uuid.UUID) error {
+	transcriptPath := fmt.Sprintf("%s_transcript.json", meetingID)
+	transcriptFilePath := filepath.Join("transcripts", transcriptPath)
+
+	data, err := os.ReadFile(transcriptFilePath)
+	if err != nil {
+		return fmt.Errorf("reading transcript file for meeting %s: %w", meetingID, err)
+	}
+	var transcript []MergedSegment
+	if err := json.Unmarshal(data, &transcript); err != nil {
+		return fmt.Errorf("unmarshaling transcript file for meeting %s: %w", meetingID, err)
+	}
+	if len(transcript) == 0 {
+		return fmt.Errorf("transcript file for meeting %s contains no segments", meetingID)
+	}
+
+	if err := s.persistTranscriptSegments(ctx, meetingID, transcript); err != nil {
+		return err
+	}
+
+	if err := s.extractSpeakerAudio(ctx, meetingID, true); err != nil {
+		return fmt.Errorf("extracting speaker audio and applying automatic names: %w", err)
+	}
+
+	return nil
+}
+
+func (s *transcribeService) persistTranscriptSegments(ctx context.Context, meetingID uuid.UUID, transcript []MergedSegment) error {
+	type segmentKey struct {
+		start, end float64
+		speakerID  string
+	}
+	existingSegments, err := s.transcriptRepo.ListTranscriptSegments(ctx, meetingID)
+	if err != nil {
+		return fmt.Errorf("listing persisted transcript segments for meeting %s: %w", meetingID, err)
+	}
+	existing := make(map[segmentKey]int, len(existingSegments))
+	for _, segment := range existingSegments {
+		key := segmentKey{start: segment.StartTime, end: segment.EndTime, speakerID: segment.SpeakerID}
+		existing[key]++
+	}
+
+	for _, segment := range transcript {
+		key := segmentKey{start: segment.Start, end: segment.End, speakerID: segment.SpeakerID}
+		if existing[key] > 0 {
+			existing[key]--
+			continue
+		}
+		if _, err := s.transcriptRepo.CreateTranscriptSegment(ctx, repository.TranscriptSegment{
+			MeetingID: meetingID,
+			StartTime: segment.Start,
+			EndTime:   segment.End,
+			SpeakerID: segment.SpeakerID,
+			Speaker:   segment.Speaker,
+			Text:      segment.Text,
+		}); err != nil {
+			return fmt.Errorf("saving transcript segment for meeting %s at %.3f seconds: %w", meetingID, segment.Start, err)
+		}
+	}
+	return nil
 }

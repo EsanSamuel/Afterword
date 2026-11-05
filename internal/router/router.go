@@ -67,6 +67,7 @@ func New(
 	protected.GET("/meetings/:id", meetingHandler.GetMeeting)
 	protected.GET("/meetings/:id/progress", meetingHandler.GetMeetingProgress)
 	protected.GET("/meetings/:id/audio", meetingHandler.ServeMeetingAudio)
+	protected.POST("/meetings/:id/retry-transcript-persistence", recordingHandler.RetryTranscriptPersistence)
 	protected.PUT("/meetings/:id", meetingHandler.UpdateMeeting)
 	protected.DELETE("/meetings/:id", meetingHandler.DeleteMeeting)
 

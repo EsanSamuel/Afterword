@@ -63,6 +63,7 @@ export const api = {
         list: () => request('/api/v1/meetings'),
         get: (id) => request(`/api/v1/meetings/${id}`),
         progress: (id) => request(`/api/v1/meetings/${id}/progress`),
+        retryTranscriptPersistence: (id) => request(`/api/v1/meetings/${id}/retry-transcript-persistence`, { method: 'POST' }),
         subscribeProgress: (id, onProgress, onComplete, onError) => {
             const baseUrl = getApiBaseUrl().replace(/\/$/, '');
             const eventSource = new EventSource(`${baseUrl}/api/v1/meetings/${id}/progress`, { withCredentials: true });

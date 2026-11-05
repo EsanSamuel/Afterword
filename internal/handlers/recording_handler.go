@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -266,6 +267,42 @@ func (handler *RecordingHandler) GenerateAIResults(c *gin.Context) {
 		"meeting_id": meetingID,
 		"summary":    summary,
 		"message":    "AI results generated successfully",
+	})
+}
+
+func (handler *RecordingHandler) RetryTranscriptPersistence(c *gin.Context) {
+	meetingID, ok := parseUUID(c, "id")
+	if !ok {
+		return
+	}
+
+	meeting, err := handler.meetings.GetMeeting(c.Request.Context(), meetingID)
+	if err != nil {
+		respondNotFoundOrError(c, err)
+		return
+	}
+	organizationID, err := getOrganizationID(c)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+	if meeting.OrganizationId != organizationID {
+		c.JSON(http.StatusNotFound, gin.H{"error": "meeting not found"})
+		return
+	}
+
+	if err := handler.transcription.RetryTranscriptPersistence(c.Request.Context(), meetingID); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "saved transcript file not found"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("retrying transcript persistence: %v", err)})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"meeting_id": meetingID,
+		"message":    "Transcript segments saved successfully",
 	})
 }
 
