@@ -955,7 +955,73 @@ func (s *transcribeService) UpdateSpeakers(
 		return err
 	}
 
+	if err := s.persistUserSpeakerProfileNames(ctx, meetingID, speakers); err != nil {
+		return err
+	}
+
 	return s.ExtractSpeakerAudio(meetingID, false)
+}
+
+func (s *transcribeService) persistUserSpeakerProfileNames(
+	ctx context.Context,
+	meetingID uuid.UUID,
+	speakers map[string]string,
+) error {
+	meeting, err := s.meetingRepo.GetMeeting(ctx, meetingID)
+	if err != nil {
+		return fmt.Errorf("get meeting: %w", err)
+	}
+
+	for label, name := range speakers {
+		displayName := optionalSpeakerName(name)
+		if displayName == nil {
+			continue
+		}
+
+		meetingSpeaker, err := s.speakerRepo.GetMeetingSpeaker(ctx, meetingID, label)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("get meeting speaker %s: %w", label, err)
+		}
+		if meetingSpeaker.SpeakerProfileID == nil {
+			continue
+		}
+
+		if err := s.applyDisplayNameToProfile(
+			ctx,
+			*meetingSpeaker.SpeakerProfileID,
+			meeting.OrganizationId,
+			meetingID,
+			*displayName,
+		); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (s *transcribeService) applyDisplayNameToProfile(
+	ctx context.Context,
+	profileID uuid.UUID,
+	organizationID uuid.UUID,
+	meetingID uuid.UUID,
+	displayName string,
+) error {
+	if _, err := s.speakerRepo.UpdateSpeakerProfileName(
+		ctx,
+		repository.UpdateSpeakerProfileNameParams{
+			ID:             profileID,
+			OrganizationID: organizationID,
+			DisplayName:    &displayName,
+		},
+	); err != nil {
+		return fmt.Errorf("update speaker profile name: %w", err)
+	}
+
+	return s.IngestParticipants(ctx, meetingID, displayName)
 }
 
 func safeFilePart(s string) string {
@@ -1227,6 +1293,17 @@ func (s *transcribeService) GenerateVoiceEmbedding(
 	if err == nil {
 		if existingSpeaker.SpeakerProfileID == nil {
 			return nil
+		}
+		if displayName := optionalSpeakerName(speakerName); displayName != nil && !automaticNaming {
+			if err := s.applyDisplayNameToProfile(
+				ctx,
+				*existingSpeaker.SpeakerProfileID,
+				organizationID,
+				meetingID,
+				*displayName,
+			); err != nil {
+				return err
+			}
 		}
 		if automaticNaming {
 			profile, err := s.speakerRepo.GetSpeakerProfile(ctx, *existingSpeaker.SpeakerProfileID, organizationID)
