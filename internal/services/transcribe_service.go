@@ -822,32 +822,31 @@ IMPORTANT:
 - Do not repeat topics simply because they appeared in multiple chunks. Consolidate them logically.
 - Do not invent information that is not present in the provided summaries.
 
-FORMAT YOUR RESPONSE EXACTLY AS FOLLOWS:
+FORMAT THE SUMMARY FOR QUICK READING:
 
-# Meeting Summary
+## Overview
+Write 2-3 plain-language sentences describing the purpose of the meeting and its main outcome.
 
-## 1. Overview
-A high-level summary (2-4 sentences) stating the primary purpose of the meeting and the main topics discussed.
+## Key discussion points
+Group related topics into concise bullets. Start each bullet with a short bold label, then explain the point in one or two sentences.
 
-## 2. Key Discussion Points
-Describe the major topics discussed during the meeting in logical order.
+## Decisions
+List only decisions that participants clearly agreed on. Omit this section when no decision was made.
 
-## 3. Decisions Made
-List all final decisions confirmed during the meeting in bullet points. If no decisions were made, state "None recorded."
+## Action items
+List concrete follow-up tasks as bullets in the format **Owner:** task. Use **Unassigned:** when a task is clear but no owner was named. Omit this section when there are no concrete tasks.
 
-## 4. Action Items
-List every concrete task assigned or agreed upon. Use the following format for each item:
-- **[Assignee]** Task description
-
-## 5. Open Questions / Next Steps
-List any unresolved issues or planned follow-ups mentioned.
-
-## 6. Final Outcome / Conclusion
-A brief concluding statement summarizing where things stand at the end of the meeting.
+## Open questions & next steps
+List unresolved questions and explicitly planned follow-ups. Omit this section when none were discussed.
 
 RULES:
 - Maintain a professional, neutral tone.
+- Use the section headings exactly as written above, without numbering or all-caps headings.
+- Do not add a "Meeting Summary" title; the interface already labels this content as a summary.
+- Prefer familiar, specific words. Explain acronyms on first use when the transcript provides their meaning.
+- Keep each bullet focused on one topic and remove repetition across chunks.
 - Do not mention that you are combining summaries.
+- Do not invent decisions, owners, dates, or outcomes. Do not add filler sections to say information is missing.
 - Output clean text without wrapping in markdown code blocks.
 
 The following are summaries of consecutive chunks from the same meeting:
@@ -866,31 +865,26 @@ Return only the final meeting summary using the sections described above.
 	// Automated Heuristic Synthesis Fallback
 	fmt.Printf("[Heuristic Fallback] LLM synthesis failed (%v); synthesizing final summary from %d chunk summaries.\n", err, len(summaries))
 	var sb strings.Builder
-	sb.WriteString("# Meeting Summary\n\n")
-	sb.WriteString("## 1. Overview\n")
+	sb.WriteString("## Overview\n")
 	if len(summaries) > 0 {
 		firstSummary := strings.Split(summaries[0], "\n")[0]
 		sb.WriteString(firstSummary + "\n\n")
 	} else {
-		sb.WriteString("Meeting session summary compiled from transcript discussion sections.\n\n")
+		sb.WriteString("No meeting summary was available.\n\n")
 	}
 
-	sb.WriteString("## 2. Key Discussion Points\n")
-	for i, sum := range summaries {
-		clean := strings.TrimSpace(strings.ReplaceAll(sum, "\n", " "))
-		if len(clean) > 200 {
-			clean = clean[:200] + "..."
+	if len(summaries) > 1 {
+		sb.WriteString("## Key discussion points\n")
+		for _, sum := range summaries[1:] {
+			clean := strings.TrimSpace(strings.ReplaceAll(sum, "\n", " "))
+			if len(clean) > 200 {
+				clean = clean[:200] + "..."
+			}
+			if clean != "" {
+				sb.WriteString(fmt.Sprintf("- %s\n", clean))
+			}
 		}
-		sb.WriteString(fmt.Sprintf("- Section %d: %s\n", i+1, clean))
 	}
-	sb.WriteString("\n## 3. Decisions Made\n")
-	sb.WriteString("Decisions recorded in meeting analysis sections.\n\n")
-	sb.WriteString("## 4. Action Items\n")
-	sb.WriteString("Action items tracked in meeting task records.\n\n")
-	sb.WriteString("## 5. Open Questions / Next Steps\n")
-	sb.WriteString("Follow-up on action items identified during discussions.\n\n")
-	sb.WriteString("## 6. Final Outcome / Conclusion\n")
-	sb.WriteString("All meeting discussion sections reviewed and recorded.\n")
 
 	return sb.String(), nil
 }

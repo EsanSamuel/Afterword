@@ -3,13 +3,28 @@ import './App.css';
 import { api, getApiBaseUrl, getMeetingAudioUrl } from './services/api';
 import { AuthProvider, useAuth } from './AuthContext';
 import Login from './Login';
+import Icon from './Icon';
 
 const navItems = [
-    { id: 'overview', label: 'Overview', glyph: '⌂' },
-    { id: 'meetings', label: 'Meetings', glyph: '▤' },
-    { id: 'actions', label: 'Action items', glyph: '✓' },
-    { id: 'settings', label: 'Settings', glyph: '⚙' },
+    { id: 'overview', label: 'Home', icon: 'home' },
+    { id: 'meetings', label: 'Conversations', icon: 'meetings' },
+    { id: 'actions', label: 'Action items', icon: 'actions' },
+    { id: 'settings', label: 'Settings', icon: 'settings' },
 ];
+
+function groupTranscript(transcript = []) {
+    return transcript.reduce((groups, segment) => {
+        const speaker = segment.speaker || 'Unknown speaker';
+        const last = groups[groups.length - 1];
+        if (last && last.speaker === speaker) last.segments.push(segment);
+        else groups.push({ speaker, segments: [segment] });
+        return groups;
+    }, []);
+}
+
+function JoinBotButton({ onClick }) {
+    return <button className="record-button bot-button" onClick={onClick}><Icon name="bot" size={16} />Invite notetaker</button>;
+}
 
 function formatTodayDate() {
     return new Date().toLocaleDateString('en-US', {
@@ -32,6 +47,31 @@ function formatDuration(seconds = 0) {
     return `${minutes} min`;
 }
 
+function formatMeetingDate(meeting) {
+    const value = meeting?.date || meeting?.started_at;
+    if (!value) return 'Date unavailable';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function getLibraryTitle(meeting) {
+    const original = (meeting?.title || '').trim();
+    const uuidMatch = original.match(/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/i);
+    if (uuidMatch) {
+        const name = original.slice(uuidMatch.index + uuidMatch[0].length)
+            .replace(/\.[a-z0-9]{2,5}$/i, '')
+            .replace(/[_.-]+/g, ' ')
+            .trim();
+        return name ? `Meeting with ${name}` : 'Recorded meeting';
+    }
+    if (/^audio\s*\(/i.test(original)) {
+        const copyNumber = original.match(/\((\d+)\)/)?.[1];
+        return copyNumber ? `Audio recording ${copyNumber}` : 'Audio recording';
+    }
+    return original.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_]+/g, ' ') || 'Untitled conversation';
+}
+
 function formatTime(seconds = 0) {
     const minutes = Math.floor(seconds / 60);
     const remaining = Math.floor(seconds % 60).toString().padStart(2, '0');
@@ -47,8 +87,8 @@ function getInitials(name = '') {
 
 function getAvatarColor(name = '') {
     const colors = [
-        '#0087a8', '#0d4f67', '#2563eb', '#7c3aed', '#db2777',
-        '#059669', '#d97706', '#4f46e5', '#0284c7', '#0891b2'
+        '#287d72', '#3c907d', '#627d58', '#ba7658', '#bf825a',
+        '#54818a', '#846f58', '#6b8f84', '#b66b67', '#426762'
     ];
     let hash = 0;
     for (let i = 0; i < name.length; i++) {
@@ -96,70 +136,155 @@ function renderInlineMarkdown(text) {
 }
 
 function renderSummaryBlocks(body) {
-    const lines = body.split('\n').map((line) => line.trim()).filter(Boolean);
+    const lines = body.split('\n');
     const blocks = [];
-    let currentList = null;
-    lines.forEach((line) => {
-        if (line.startsWith('*')) {
-            const content = line.replace(/^\*+\s*/, '');
-            if (!currentList) { currentList = []; blocks.push({ type: 'list', items: currentList }); }
-            currentList.push(content);
-        } else {
-            currentList = null;
-            blocks.push({ type: 'para', text: line.replace(/^#+\s*/, '') });
+    let paragraph = [];
+    let list = null;
+    const flushParagraph = () => {
+        const text = paragraph.join(' ').trim();
+        if (text) blocks.push({ type: 'para', text });
+        paragraph = [];
+    };
+    const flushList = () => {
+        if (list?.items.length) blocks.push(list);
+        list = null;
+    };
+
+    lines.forEach((rawLine) => {
+        const line = rawLine.trim();
+        if (!line) {
+            flushParagraph();
+            return;
         }
+
+        const marker = line.match(/^([-*+•–]|\d{1,2}[.)])\s+(.+)$/);
+        if (marker) {
+            flushParagraph();
+            const type = /^\d/.test(marker[1]) ? 'ordered-list' : 'list';
+            if (list && list.type !== type) flushList();
+            if (!list) list = { type, items: [] };
+            list.items.push(marker[2]);
+            return;
+        }
+
+        // Wrapped lines after a bullet belong to that item when they are indented.
+        if (list && /^\s{2,}/.test(rawLine)) {
+            list.items[list.items.length - 1] += ` ${line}`;
+            return;
+        }
+        flushList();
+        paragraph.push(line.replace(/^#{1,6}\s*/, ''));
     });
-    return blocks.map((block, index) => block.type === 'list'
-        ? <ul className="summary-list" key={index}>{block.items.map((item, itemIndex) => <li key={itemIndex}>{renderInlineMarkdown(item)}</li>)}</ul>
+    flushParagraph();
+    flushList();
+
+    return blocks.map((block, index) => block.type === 'list' || block.type === 'ordered-list'
+        ? block.type === 'ordered-list'
+            ? <ol className="summary-list" key={index}>{block.items.map((item, itemIndex) => <li key={itemIndex}>{renderInlineMarkdown(item)}</li>)}</ol>
+            : <ul className="summary-list" key={index}>{block.items.map((item, itemIndex) => <li key={itemIndex}>{renderInlineMarkdown(item)}</li>)}</ul>
         : <p key={index}>{renderInlineMarkdown(block.text)}</p>
     );
 }
 
 function parseSummarySections(summary) {
     if (!summary) return [];
-    const chunks = summary.replace(/\r\n/g, '\n').split(/\n-{3,}\n/).map((chunk) => chunk.trim()).filter(Boolean);
-    return chunks.map((chunk, index) => {
-        const headerMatch = chunk.match(/^#{1,6}\s*\d*\.?\s*(.+?)\n([\s\S]*)$/);
-        return headerMatch
-            ? { id: index, title: headerMatch[1].trim(), body: headerMatch[2].trim() }
-            : { id: index, title: null, body: chunk };
+    const titleAliases = {
+        overview: 'Overview',
+        'meeting overview': 'Overview',
+        'key discussion points': 'Key discussion points',
+        'discussion points': 'Key discussion points',
+        'key takeaways': 'Key takeaways',
+        'decisions': 'Decisions',
+        'decisions made': 'Decisions',
+        'key decisions': 'Decisions',
+        'action items': 'Action items',
+        'next actions': 'Action items',
+        'open questions / next steps': 'Next steps & open questions',
+        'open questions and next steps': 'Next steps & open questions',
+        'open questions & next steps': 'Next steps & open questions',
+        'open questions': 'Next steps & open questions',
+        'next steps': 'Next steps & open questions',
+        'final outcome / conclusion': 'Conclusion',
+        'outcome / conclusion': 'Conclusion',
+        conclusion: 'Conclusion',
+        participants: 'Participants',
+    };
+    const lines = summary.replace(/\r\n/g, '\n').split('\n');
+    const sections = [];
+    let title = null;
+    let bodyLines = [];
+    const flush = () => {
+        const body = bodyLines.join('\n').trim();
+        if (body) sections.push({ id: sections.length, title, body });
+        bodyLines = [];
+    };
+
+    lines.forEach((line) => {
+        const trimmed = line.trim();
+        if (!trimmed || /^-{3,}$/.test(trimmed)) {
+            if (/^-{3,}$/.test(trimmed)) flush();
+            else bodyLines.push('');
+            return;
+        }
+
+        const hasMarkdownHeading = /^#{1,6}\s*/.test(trimmed);
+        const headingText = trimmed
+            .replace(/^#{1,6}\s*/, '')
+            .replace(/^\d{1,2}[.)]\s*/, '')
+            .replace(/^\*\*(.+)\*\*$/, '$1')
+            .replace(/:$/, '')
+            .trim();
+        const key = headingText.toLowerCase().replace(/\s+/g, ' ');
+        const canonicalTitle = titleAliases[key];
+        const looksLikeHeading = hasMarkdownHeading || Boolean(canonicalTitle)
+            || key === 'summary' || key === 'meeting summary'
+            || (/^[A-Z][\w &/'’()-]{1,48}:$/.test(trimmed) && !/^\d+[.)]\s/.test(trimmed));
+
+        if (!looksLikeHeading) {
+            bodyLines.push(line);
+            return;
+        }
+
+        flush();
+        if (key === 'summary' || key === 'meeting summary') {
+            title = null;
+            return;
+        }
+        title = canonicalTitle || headingText.replace(/\b\w/g, (letter) => letter.toUpperCase());
     });
+    flush();
+    return sections;
 }
 
 function getSummaryExcerpt(summary, maxLength = 160) {
     if (!summary) return '';
     const sections = parseSummarySections(summary);
-    const overview = sections.find((section) => /overview/i.test(section.title || '')) || sections[0];
+    const overview = sections.find((section) => section.title === 'Overview')
+        || sections.find((section) => section.body.trim())
+        || null;
     if (!overview) return '';
     const plain = overview.body
-        .replace(/^#+\s*/gm, '')
+        .replace(/^\s*(?:MEETING SUMMARY|SUMMARY)\s*/i, '')
+        .replace(/^\d{1,2}[.)]\s*/gm, '')
         .replace(/\*\*([^*]+)\*\*/g, '$1')
-        .replace(/^\*+\s*/gm, '')
+        .replace(/^\s*[-*+•]\s*/gm, '')
         .replace(/\n+/g, ' ')
+        .replace(/\s+/g, ' ')
         .trim();
     return plain.length > maxLength ? `${plain.slice(0, maxLength).trim()}…` : plain;
 }
 
 function SummaryContent({ summary }) {
-    const [expanded, setExpanded] = useState(false);
     const sections = parseSummarySections(summary);
     if (!sections.length) return null;
-    return <>
-        <div className={`summary-content ${expanded ? '' : 'is-collapsed'}`}>
-            {sections.map((section) => (
-                <div className="summary-section" key={section.id}>
-                    {section.title && <h4>{section.title}</h4>}
-                    {renderSummaryBlocks(section.body)}
-                </div>
-            ))}
-        </div>
-        <button className={`summary-toggle ${expanded ? 'is-expanded' : ''}`} onClick={() => setExpanded((current) => !current)}>
-            {expanded ? 'Show less' : 'Show full summary'}
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M6 9l6 6 6-6" />
-            </svg>
-        </button>
-    </>;
+    return <div className="summary-content">
+        {sections.map((section) => (
+            <div className="summary-section" key={section.id}>
+                {section.title && <h4>{section.title}</h4>}
+                {renderSummaryBlocks(section.body)}
+            </div>
+        ))}
+    </div>;
 }
 
 // -----------------------------------------------------------------------------
@@ -205,7 +330,9 @@ export default function App() {
 function AuthGate({ theme, toggleTheme, setTheme }) {
     const { status } = useAuth();
     if (status === 'loading') return <div className="auth-loading">Loading…</div>;
-    if (status === 'unauthenticated') return <Login theme={theme} toggleTheme={toggleTheme} />;
+    if (status === 'unauthenticated' && !(import.meta.env.DEV && window.location.hash === '#ui-preview')) {
+        return <Login theme={theme} toggleTheme={toggleTheme} />;
+    }
     return <AppShell theme={theme} toggleTheme={toggleTheme} setTheme={setTheme} />;
 }
 
@@ -285,6 +412,12 @@ function AppShell({ theme, toggleTheme, setTheme }) {
     }, []);
 
     useEffect(() => {
+        if (!notice || /failed|could not|denied|error/i.test(notice)) return undefined;
+        const timeout = window.setTimeout(() => setNotice(''), 4500);
+        return () => window.clearTimeout(timeout);
+    }, [notice]);
+
+    useEffect(() => {
         if (!apiOnline || !selectedId || String(selectedId).startsWith('demo-')) return;
         Promise.all([
             api.meetings.get(selectedId),
@@ -334,7 +467,7 @@ function AppShell({ theme, toggleTheme, setTheme }) {
     }, []);
 
     const selectedMeeting = meetings.find((meeting) => meeting.id === selectedId) || null;
-    const filteredMeetings = useMemo(() => meetings.filter((meeting) => meeting.title?.toLowerCase().includes(query.toLowerCase())), [meetings, query]);
+    const filteredMeetings = useMemo(() => meetings.filter((meeting) => `${meeting.title || ''} ${meeting.summary || ''}`.toLowerCase().includes(query.toLowerCase())), [meetings, query]);
     const actionItems = meetings.flatMap((meeting) => (meeting.action_items || []).map((item) => ({ ...item, meetingTitle: meeting.title, meetingId: meeting.id })));
     const openActions = actionItems.filter((item) => !item.completed);
 
@@ -828,8 +961,8 @@ function AppShell({ theme, toggleTheme, setTheme }) {
         <div className="app-shell">
             <aside className="sidebar">
                 <div className="brand"><span className="brand-mark">T</span><span>Techyz</span></div>
-                <div className="workspace-label">PERSONAL WORKSPACE</div>
-                <nav>{navItems.map((item) => <button className={`nav-item ${view === item.id || (view === 'detail' && item.id === 'meetings') ? 'active' : ''}`} key={item.id} onClick={() => setView(item.id)}><span className="nav-glyph">{item.glyph}</span>{item.label}</button>)}</nav>
+                <div className="workspace-label">Workspace</div>
+                <nav aria-label="Workspace navigation">{navItems.map((item) => <button className={`nav-item ${view === item.id || (view === 'detail' && item.id === 'meetings') ? 'active' : ''}`} key={item.id} onClick={() => setView(item.id)} title={item.label} aria-current={view === item.id || (view === 'detail' && item.id === 'meetings') ? 'page' : undefined}><span className="nav-glyph"><Icon name={item.icon} size={18} /></span><span className="nav-label">{item.label}</span>{item.id === 'actions' && openActions.length > 0 && <span className="nav-count">{openActions.length}</span>}</button>)}</nav>
                 <div className="sidebar-bottom">
                     <div className="status-line">
                         <span className={`status-dot ${apiOnline ? 'online' : ''}`}></span>
@@ -845,13 +978,13 @@ function AppShell({ theme, toggleTheme, setTheme }) {
                                 {user?.email || (workspaceName ? 'Local profile' : 'No account required')}
                             </small>
                         </div>
-                        <button className="logout-button" onClick={logout}>LOG OUT</button>
+                        <button className="logout-button" onClick={logout} title="Log out">Log out</button>
                     </div>
                 </div>
             </aside>
             <main className="main-content">
                 <header className="topbar">
-                    <div className="breadcrumbs">{user.organization ? user.organization : 'Local workspace'} <span>/</span> {view === 'detail' ? selectedMeeting?.title : view === 'overview' ? 'Overview' : view === 'actions' ? 'Action items' : view === 'settings' ? 'Settings' : 'Meetings'}</div>
+                    <div className="breadcrumbs">{user.organization ? user.organization : 'Local workspace'} <span>/</span> {view === 'detail' ? selectedMeeting?.title : view === 'overview' ? 'Home' : view === 'actions' ? 'Action items' : view === 'settings' ? 'Settings' : 'Conversations'}</div>
                     <div className="topbar-actions">
                         <button
                             className="theme-toggle-btn"
@@ -859,20 +992,20 @@ function AppShell({ theme, toggleTheme, setTheme }) {
                             aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
                             title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
                         >
-                            {theme === 'dark' ? '☀️' : '🌙'}
+                            <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={16} />
                         </button>
-                        <button className="icon-button" aria-label="Search">⌕</button>
-                        <button className="keyboard-hint">Ctrl K</button>
+                        <button className="icon-button" aria-label="Search conversations" onClick={() => setView('meetings')}>
+                            <Icon name="search" size={16} />
+                        </button>
                     </div>
                 </header>
-                {notice && <div className="notice">{notice}<button onClick={() => setNotice('')}>Dismiss</button></div>}
+                {notice && <div className="notice" role="status" aria-live="polite"><span className="notice-message">{notice}</span><button onClick={() => setNotice('')}>Dismiss</button></div>}
                 <div className="page-wrap">
-                    {view === 'overview' && <Overview meetings={meetings} openActions={openActions} onOpenMeeting={openMeeting} onUpload={() => fileInput.current?.click()} onRecord={toggleRecording} onJoinWithBot={() => setJoinBotModalOpen(true)} recording={recording} recordingSeconds={recordingSeconds} workspaceName={user?.name || workspaceName} />}
+                    {view === 'overview' && <Overview meetings={meetings} openActions={openActions} onOpenMeeting={openMeeting} onViewMeetings={() => setView('meetings')} onUpload={() => fileInput.current?.click()} onRecord={toggleRecording} onJoinWithBot={() => setJoinBotModalOpen(true)} recording={recording} recordingSeconds={recordingSeconds} workspaceName={user?.name || workspaceName} />}
                     {view === 'meetings' && <MeetingLibrary meetings={filteredMeetings} query={query} setQuery={setQuery} onOpenMeeting={openMeeting} onUpload={() => fileInput.current?.click()} onRecord={toggleRecording} onJoinWithBot={() => setJoinBotModalOpen(true)} recording={recording} recordingSeconds={recordingSeconds} onRefresh={loadMeetingsFromDatabase} />}
                     {view === 'actions' && <ActionView items={actionItems} onToggle={toggleAction} onOpenMeeting={openMeeting} />}
                     {view === 'settings' && <Settings apiBaseUrl={apiBaseUrl} apiOnline={apiOnline} workspaceName={workspaceName} onSaveApiBaseUrl={saveApiBaseUrl} onSaveWorkspaceName={saveWorkspaceName} audioDevices={audioDevices} microphoneDeviceId={microphoneDeviceId} onSaveMicrophoneDevice={saveMicrophoneDevice} theme={theme} onSaveTheme={setTheme} />}
                     {view === 'detail' && selectedMeeting && <>
-                        <MeetingAudio meeting={selectedMeeting} />
                         <MeetingDetail
                             meeting={selectedMeeting}
                             onBack={() => setView('meetings')}
@@ -890,8 +1023,8 @@ function AppShell({ theme, toggleTheme, setTheme }) {
                             onDelete={() => deleteMeeting(selectedMeeting)}
                             onAddParticipant={addParticipant}
                             onDeleteParticipant={deleteParticipant}
+                            onRenameSpeakers={renameSpeakers}
                         />
-                        <SpeakerEditor meeting={selectedMeeting} onSave={renameSpeakers} />
                     </>}
                 </div>
                 <input ref={fileInput} type="file" accept="audio/*,video/*,.webm,.mp4" hidden onChange={uploadRecording} />
@@ -916,49 +1049,147 @@ function AppShell({ theme, toggleTheme, setTheme }) {
     )
 }
 
-function PageIntro({ eyebrow, title, children }) { return <div className="page-intro"><div><div className="eyebrow">{eyebrow}</div><h1>{title}</h1></div>{children}</div>; }
+function PageIntro({ eyebrow, title, subtitle, children }) { return <div className="page-intro"><div><div className="eyebrow">{eyebrow}</div><h1>{title}</h1>{subtitle && <p className="page-intro-subtitle">{subtitle}</p>}</div>{children}</div>; }
 
 function RecordingButton({ onRecord, recording, recordingSeconds }) {
     return <button className={`record-button ${recording ? 'is-recording' : ''}`} onClick={onRecord} aria-label={recording ? 'Stop recording' : 'Start recording'}>
-        <span className="record-dot"></span>{recording ? `Stop ${formatTime(recordingSeconds)}` : 'Record Meet audio'}
+        <span className="record-dot"></span>{recording ? `Stop ${formatTime(recordingSeconds)}` : 'Record audio'}
     </button>;
 }
 
-function Overview({ meetings, openActions, onOpenMeeting, onUpload, onRecord, onJoinWithBot, recording, recordingSeconds, workspaceName }) {
+function Overview({ meetings, openActions, onOpenMeeting, onViewMeetings, onUpload, onRecord, onJoinWithBot, recording, recordingSeconds, workspaceName }) {
     const totalMinutes = Math.round(meetings.reduce((sum, meeting) => sum + (meeting.duration_seconds || 0), 0) / 60);
     return <>
-        <PageIntro eyebrow={formatTodayDate()} title={workspaceName ? `${getGreeting()}, ${workspaceName}.` : `${getGreeting()}.`}><div className="intro-actions"><RecordingButton onRecord={onRecord} recording={recording} recordingSeconds={recordingSeconds} /><button className="record-button bot-button" onClick={onJoinWithBot}><svg className="bot-btn-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="11" width="18" height="10" rx="2" /><circle cx="12" cy="5" r="2" /><path d="M12 7v4" /><line x1="8" y1="16" x2="8" y2="16" strokeWidth="3" /><line x1="16" y1="16" x2="16" y2="16" strokeWidth="3" /></svg>Join with bot</button><button className="primary-button" onClick={onUpload}><span>+</span> Import recording</button></div></PageIntro>
-        <section className="hero-panel"><div><div className="eyebrow warm">YOUR MEETING MEMORY</div><h2>Make every conversation<br /><em>move things forward.</em></h2><p>Transcripts, decisions, and next steps in one quiet place.</p></div><div className="hero-stats"><div><strong>{meetings.length}</strong><span>Meetings captured</span></div><div><strong>{totalMinutes}<small>m</small></strong><span>Conversation indexed</span></div></div></section>
-        <div className="section-heading"><div><div className="eyebrow">RECENTLY CAPTURED</div><h2>Your meetings</h2></div><button className="text-button" onClick={() => document.querySelector('.nav-item:nth-child(2)')?.click()}>View all <span>→</span></button></div>
-        {meetings.length ? <div className="meeting-grid">{meetings.slice(0, 3).map((meeting, index) => <MeetingCard key={meeting.id} meeting={meeting} index={index} onClick={() => onOpenMeeting(meeting.id)} />)}</div> : <div className="empty-state large">No meetings yet. Start a recording or import one to create your first meeting.</div>}
-        <section className="lower-grid"><div className="panel"><div className="panel-heading"><div><div className="eyebrow">NEEDS YOUR ATTENTION</div><h3>Open action items</h3></div><span className="count-badge">{openActions.length}</span></div>{openActions.slice(0, 3).map((item) => <ActionRow key={item.id} item={item} />)}{!openActions.length && <div className="empty-state">You are all caught up.</div>}</div><div className="quote-panel"><div className="quote-mark">“</div><p>Good notes do not just remember the conversation. They make the next conversation easier.</p><span>— Afterword principle</span></div></section>
+        <PageIntro eyebrow={formatTodayDate()} title={workspaceName ? `${getGreeting()}, ${workspaceName.split(' ')[0]}` : getGreeting()} subtitle="Your conversations, decisions, and next steps in one place.">
+            {meetings.length > 0 && <div className="intro-actions">
+                <RecordingButton onRecord={onRecord} recording={recording} recordingSeconds={recordingSeconds} />
+                <JoinBotButton onClick={onJoinWithBot} />
+                <button className="primary-button" onClick={onUpload}><Icon name="plus" size={14} /> Import</button>
+            </div>}
+        </PageIntro>
+        <div className="stats-row">
+            <div className="stat-card"><span className="stat-icon"><Icon name="meetings" size={17} /></span><div><strong>{meetings.length}</strong><span>Conversations</span><small>Across your workspace</small></div></div>
+            <div className="stat-card"><span className="stat-icon"><Icon name="mic" size={17} /></span><div><strong>{totalMinutes}</strong><span>Minutes captured</span><small>Total recorded time</small></div></div>
+            <div className="stat-card"><span className="stat-icon"><Icon name="actions" size={17} /></span><div><strong>{openActions.length}</strong><span>Open action items</span><small>Follow-ups to keep moving</small></div></div>
+        </div>
+        {meetings.length > 0 ? <>
+            <div className="section-heading">
+                <h2>Recent conversations</h2>
+                <button className="text-button" onClick={onViewMeetings}>View all <Icon name="chevron" size={13} /></button>
+            </div>
+            <div className="meeting-grid">{meetings.slice(0, 6).map((meeting) => <MeetingCard key={meeting.id} meeting={meeting} onClick={() => onOpenMeeting(meeting.id)} />)}</div>
+        </> : <section className="empty-dashboard">
+            <div className="empty-dashboard-art" aria-hidden="true">
+                <span className="empty-art-orbit orbit-one"></span><span className="empty-art-orbit orbit-two"></span>
+                <span className="empty-mic"><Icon name="mic" size={26} /></span>
+                <span className="empty-wave wave-one"></span><span className="empty-wave wave-two"></span><span className="empty-wave wave-three"></span><span className="empty-wave wave-four"></span><span className="empty-wave wave-five"></span>
+            </div>
+            <div className="empty-dashboard-copy">
+                <span className="empty-kicker">YOUR MEETING MEMORY STARTS HERE</span>
+                <h2>Be present. We’ll take notes.</h2>
+                <p>Record a conversation or invite your notetaker. You’ll find the transcript, decisions, and follow-ups here afterward.</p>
+                <div className="empty-dashboard-actions">
+                    <RecordingButton onRecord={onRecord} recording={recording} recordingSeconds={recordingSeconds} />
+                    <JoinBotButton onClick={onJoinWithBot} />
+                    <button className="empty-import-button" onClick={onUpload}><Icon name="export" size={15} /> Import a recording</button>
+                </div>
+                <span className="empty-footnote"><Icon name="spark" size={13} /> Your notes stay in your workspace.</span>
+            </div>
+        </section>}
+        {meetings.length > 0 && <section className="lower-grid">
+            <div className="panel">
+                <div className="panel-heading">
+                    <h3>Open action items</h3>
+                    <span className="count-badge">{openActions.length}</span>
+                </div>
+                {openActions.slice(0, 5).map((item) => <ActionRow key={item.id} item={item} />)}
+                {!openActions.length && <div className="empty-state">You are all caught up.</div>}
+            </div>
+        </section>}
     </>;
 }
 
-function MeetingCard({ meeting, index, onClick }) {
+function MeetingCard({ meeting, onClick }) {
     const participantCount = meeting.participants?.length || 0;
-    return <button className={`meeting-card card-${index}`} onClick={onClick}>
+    const summaryReady = Boolean(meeting.summary);
+    return <button className="meeting-card" onClick={onClick}>
         <div className="card-top">
-            <span className="waveform"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+            <span>{formatMeetingDate(meeting)}</span>
             <span className="card-top-meta">
                 {participantCount > 0 && (
-                    <span className="card-participant-badge" title={`${participantCount} participant${participantCount === 1 ? '' : 's'}`}>
-                        👥 {participantCount}
+                    <span className="card-participant-badge">
+                        <Icon name="people" size={12} /> {participantCount}
                     </span>
                 )}
                 <span>{formatDuration(meeting.duration_seconds)}</span>
             </span>
         </div>
+        <span className={`meeting-status ${summaryReady ? 'is-ready' : ''}`}>{summaryReady ? 'Summary ready' : meeting.transcript?.length ? 'Transcript ready' : 'Ready to review'}</span>
         <h3>{meeting.title}</h3>
-        <p>{getSummaryExcerpt(meeting.summary) || 'Transcript and meeting insights are ready to review.'}</p>
+        <p>{getSummaryExcerpt(meeting.summary) || 'No summary yet. Open to review the transcript.'}</p>
         <div className="card-footer">
-            <span>{meeting.date || new Date(meeting.started_at).toLocaleDateString()}</span>
-            <span className="arrow">↗</span>
+            <span>{meeting.transcript?.length ? `${meeting.transcript.length} segments` : 'Ready to review'}</span>
+            <span className="row-arrow"><Icon name="chevron" size={16} /></span>
         </div>
     </button>;
 }
 
-function MeetingLibrary({ meetings, query, setQuery, onOpenMeeting, onUpload, onRecord, onJoinWithBot, recording, recordingSeconds, onRefresh }) { return <><PageIntro eyebrow="MEETING LIBRARY" title="All meetings"><div className="intro-actions"><RecordingButton onRecord={onRecord} recording={recording} recordingSeconds={recordingSeconds} /><button className="record-button bot-button" onClick={onJoinWithBot}><svg className="bot-btn-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="11" width="18" height="10" rx="2" /><circle cx="12" cy="5" r="2" /><path d="M12 7v4" /><line x1="8" y1="16" x2="8" y2="16" strokeWidth="3" /><line x1="16" y1="16" x2="16" y2="16" strokeWidth="3" /></svg>Join with bot</button><button className="primary-button" onClick={onUpload}><span>+</span> Import recording</button></div></PageIntro><div className="library-toolbar"><div className="search-field"><span>⌕</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search meetings" /><kbd>⌘ F</kbd></div><div className="library-tools"><span className="result-count">{meetings.length} conversations</span><button className="refresh-button" onClick={onRefresh}>Refresh database</button></div></div><div className="library-list">{meetings.map((meeting) => <button className="library-row" key={meeting.id} onClick={() => onOpenMeeting(meeting.id)}><span className="row-date">{meeting.date || new Date(meeting.started_at).toLocaleDateString()}</span><span className="row-title"><strong>{meeting.title}</strong><small>{getSummaryExcerpt(meeting.summary) || 'No summary available yet.'}</small></span><span className="row-duration">{formatDuration(meeting.duration_seconds)}{meeting.participants?.length > 0 && <small className="row-participants-count"> · {meeting.participants.length} attendee{meeting.participants.length === 1 ? '' : 's'}</small>}</span><span className="row-arrow">→</span></button>)}</div>{!meetings.length && <div className="empty-state large">No meetings match that search.</div>}</>; }
+function MeetingLibrary({ meetings, query, setQuery, onOpenMeeting, onUpload, onRecord, onJoinWithBot, recording, recordingSeconds, onRefresh }) {
+    return <>
+        <PageIntro eyebrow="Library" title="Conversations">
+            <div className="intro-actions">
+                <RecordingButton onRecord={onRecord} recording={recording} recordingSeconds={recordingSeconds} />
+                <JoinBotButton onClick={onJoinWithBot} />
+                <button className="primary-button" onClick={onUpload}><Icon name="plus" size={14} /> Import</button>
+            </div>
+        </PageIntro>
+        <div className="library-toolbar">
+            <div className="search-field">
+                <Icon name="search" size={16} />
+                <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search conversations" />
+            </div>
+            <div className="library-tools">
+                <span className="result-count">{meetings.length} conversations</span>
+                <button className="refresh-button" onClick={onRefresh}>Refresh</button>
+            </div>
+        </div>
+        <div className="library-list">
+            {meetings.map((meeting) => (
+                <button className="library-row" key={meeting.id} onClick={() => onOpenMeeting(meeting.id)}>
+                    <span className="row-date">{formatMeetingDate(meeting)}</span>
+                    <span className="row-title">
+                        <strong title={meeting.title}>{getLibraryTitle(meeting)}</strong>
+                        <small className="row-summary">{getSummaryExcerpt(meeting.summary) || 'No summary available yet.'}</small>
+                        {getLibraryTitle(meeting) !== meeting.title && <small className="row-source" title={meeting.title}>Source: {meeting.title}</small>}
+                    </span>
+                    <span className="row-duration">
+                        <strong>{formatDuration(meeting.duration_seconds)}</strong>
+                        {meeting.participants?.length > 0 && (
+                            <small className="row-participants-count"><Icon name="people" size={12} />{meeting.participants.length} attendee{meeting.participants.length === 1 ? '' : 's'}</small>
+                        )}
+                    </span>
+                    <span className="row-arrow"><Icon name="chevron" size={16} /></span>
+                </button>
+            ))}
+        </div>
+        {!meetings.length && <section className="library-empty-state">
+            <div className="library-empty-icon"><Icon name={query ? 'search' : 'meetings'} size={22} /></div>
+            {query ? <>
+                <h2>No conversations found</h2>
+                <p>Try a different search, or clear the current filter.</p>
+                <button className="empty-import-button" onClick={() => setQuery('')}>Clear search</button>
+            </> : <>
+                <h2>Your library is ready</h2>
+                <p>Record a conversation, invite your notetaker, or bring in a recording to get started.</p>
+                <div className="empty-dashboard-actions">
+                    <RecordingButton onRecord={onRecord} recording={recording} recordingSeconds={recordingSeconds} />
+                    <JoinBotButton onClick={onJoinWithBot} />
+                    <button className="empty-import-button" onClick={onUpload}><Icon name="export" size={15} /> Import a recording</button>
+                </div>
+            </>}
+        </section>}
+    </>;
+}
 
 function JoinBotModal({ meetUrl, onMeetUrlChange, teamsUrl, onTeamsUrlChange, zoomUrl, onZoomUrlChange, onClose, onJoin, joining, selectedProvider, onSelectProvider }) {
     function handleKeyDown(event) {
@@ -969,10 +1200,10 @@ function JoinBotModal({ meetUrl, onMeetUrlChange, teamsUrl, onTeamsUrlChange, zo
         if (event.target === event.currentTarget && !joining) onClose();
     }}>
         <section className="bot-modal" role="dialog" aria-modal="true" aria-labelledby="join-bot-title" onKeyDown={handleKeyDown}>
-            <button className="bot-modal-close" type="button" onClick={onClose} disabled={joining} aria-label="Close dialog">×</button>
-            <div className="eyebrow">MEETING CAPTURE</div>
-            <h2 id="join-bot-title">Join with a bot</h2>
-            <p className="bot-modal-description">Choose a meeting platform and we’ll send a notetaker to capture the conversation.</p>
+            <button className="bot-modal-close" type="button" onClick={onClose} disabled={joining} aria-label="Close dialog"><Icon name="close" size={16} /></button>
+            <div className="eyebrow">Notetaker</div>
+            <h2 id="join-bot-title">Invite a notetaker</h2>
+            <p className="bot-modal-description">Choose a platform and send a notetaker to join and capture the conversation.</p>
             <div className="bot-provider-list" aria-label="Choose a meeting platform">
                 <button className={`bot-provider ${selectedProvider === 'google-meet' ? 'selected' : ''}`} type="button" onClick={() => onSelectProvider('google-meet')} disabled={joining}>
                     <span className="bot-provider-icon meet-icon">M</span>
@@ -1010,9 +1241,46 @@ function JoinBotModal({ meetUrl, onMeetUrlChange, teamsUrl, onTeamsUrlChange, zo
     </div>;
 }
 
-function ActionRow({ item, onToggle }) { return <div className="action-row"><button className={`checkbox ${item.completed ? 'checked' : ''}`} onClick={() => onToggle(item)}>{item.completed ? '✓' : ''}</button><div><strong className={item.completed ? 'completed-text' : ''}>{item.task}</strong><small>{item.assignee || 'Unassigned'} · {item.meetingTitle || 'Meeting'}</small></div></div>; }
+function ActionRow({ item, onToggle }) {
+    return <div className="action-row">
+        <button className={`checkbox ${item.completed ? 'checked' : ''}`} onClick={() => onToggle(item)} aria-label={item.completed ? 'Mark incomplete' : 'Mark complete'}>
+            {item.completed ? <Icon name="check" size={12} /> : null}
+        </button>
+        <div>
+            <strong className={item.completed ? 'completed-text' : ''}>{item.task}</strong>
+            <small>{item.assignee || 'Unassigned'} · {item.meetingTitle || 'Meeting'}</small>
+        </div>
+    </div>;
+}
 
-function ActionView({ items, onToggle, onOpenMeeting }) { return <><PageIntro eyebrow="FOLLOW THROUGH" title="Action items"><span className="subtle-label">{items.filter((item) => !item.completed).length} open</span></PageIntro><div className="action-layout"><div className="panel actions-panel"><div className="panel-heading"><div><div className="eyebrow">YOUR NEXT STEPS</div><h3>Everything in one list</h3></div></div>{items.map((item) => <div className="action-row clickable" key={item.id} onClick={() => onOpenMeeting(item.meetingId)}><button className={`checkbox ${item.completed ? 'checked' : ''}`} onClick={(event) => { event.stopPropagation(); onToggle(item); }}>{item.completed ? '✓' : ''}</button><div><strong className={item.completed ? 'completed-text' : ''}>{item.task}</strong><small>{item.assignee || 'Unassigned'} · {item.meetingTitle}</small></div><span className="row-arrow">→</span></div>)}</div><div className="side-note"><div className="eyebrow">A SMALL PROMPT</div><h3>Close the loop.</h3><p>The best action item is the one that disappears because it got done.</p></div></div></>; }
+function ActionView({ items, onToggle, onOpenMeeting }) {
+    const openCount = items.filter((item) => !item.completed).length;
+    return <>
+        <PageIntro eyebrow="Follow-up" title="Action items">
+            <span className="subtle-label">{openCount} open</span>
+        </PageIntro>
+        <div className="action-layout">
+            <div className="panel actions-panel">
+                <div className="panel-heading">
+                    <h3>All items</h3>
+                </div>
+                {items.map((item) => (
+                    <div className="action-row clickable" key={item.id} onClick={() => onOpenMeeting(item.meetingId)}>
+                        <button className={`checkbox ${item.completed ? 'checked' : ''}`} onClick={(event) => { event.stopPropagation(); onToggle(item); }} aria-label={item.completed ? 'Mark incomplete' : 'Mark complete'}>
+                            {item.completed ? <Icon name="check" size={12} /> : null}
+                        </button>
+                        <div>
+                            <strong className={item.completed ? 'completed-text' : ''}>{item.task}</strong>
+                            <small>{item.assignee || 'Unassigned'} · {item.meetingTitle}</small>
+                        </div>
+                        <span className="row-arrow"><Icon name="chevron" size={16} /></span>
+                    </div>
+                ))}
+                {!items.length && <div className="empty-state">No action items yet.</div>}
+            </div>
+        </div>
+    </>;
+}
 
 function SpeakerEditor({ meeting, onSave }) {
     const speakers = [...new Map((meeting.transcript || []).map((segment) => {
@@ -1035,15 +1303,13 @@ function SpeakerEditor({ meeting, onSave }) {
     return (
         <section className="panel speaker-panel">
             <div className="panel-heading">
-                <div>
-                    <div className="eyebrow">SPEAKER MANAGEMENT</div>
-                    <h3>Rename speakers</h3>
-                </div>
-                <span className="subtle-label">IDs stay stable</span>
+                <h3>Speakers</h3>
+                <span className="subtle-label">Assign names to voices</span>
             </div>
             <p className="settings-copy">
-                Names change how speakers are displayed; backend speaker identifiers remain unchanged.
-                {participants.length > 0 && ' Use the dropdown to quickly assign a participant, or type a custom name.'}
+                {participants.length > 0
+                    ? 'Pick a participant or type a custom name. Internal speaker IDs stay the same.'
+                    : 'Type a display name for each voice. Internal speaker IDs stay the same.'}
             </p>
             {speakers.map((speaker) => (
                 <div className="speaker-field" key={speaker.id}>
@@ -1084,21 +1350,86 @@ function SpeakerEditor({ meeting, onSave }) {
 
 function MeetingAudio({ meeting }) {
     const audioRef = useRef(null);
+    const [currentTime, setCurrentTime] = useState(0);
+    const [duration, setDuration] = useState(0);
+    const [isPlaying, setIsPlaying] = useState(false);
+    const [playbackRate, setPlaybackRate] = useState(1);
 
     useEffect(() => {
+        const audio = audioRef.current;
+        if (!audio) return undefined;
+        const syncTime = () => setCurrentTime(audio.currentTime || 0);
+        const syncDuration = () => setDuration(Number.isFinite(audio.duration) ? audio.duration : 0);
+        const syncPlayState = () => setIsPlaying(!audio.paused);
+        audio.addEventListener('timeupdate', syncTime);
+        audio.addEventListener('loadedmetadata', syncDuration);
+        audio.addEventListener('durationchange', syncDuration);
+        audio.addEventListener('play', syncPlayState);
+        audio.addEventListener('pause', syncPlayState);
+        audio.addEventListener('ended', syncPlayState);
         function handleTimestampClick(event) {
             const timestamp = event.target.closest('.timestamp');
-            if (!timestamp || !audioRef.current) return;
+            if (!timestamp) return;
             const parts = timestamp.textContent.trim().split(':').map(Number);
             const seconds = parts.length === 2 ? parts[0] * 60 + parts[1] : 0;
-            audioRef.current.currentTime = seconds;
-            audioRef.current.play().catch(() => { });
+            audio.currentTime = seconds;
+            audio.play().catch(() => { });
         }
         document.addEventListener('click', handleTimestampClick);
-        return () => document.removeEventListener('click', handleTimestampClick);
-    }, []);
+        return () => {
+            document.removeEventListener('click', handleTimestampClick);
+            audio.removeEventListener('timeupdate', syncTime);
+            audio.removeEventListener('loadedmetadata', syncDuration);
+            audio.removeEventListener('durationchange', syncDuration);
+            audio.removeEventListener('play', syncPlayState);
+            audio.removeEventListener('pause', syncPlayState);
+            audio.removeEventListener('ended', syncPlayState);
+        };
+    }, [meeting.id]);
 
-    return <div className="audio-player"><div className="eyebrow">MEETING AUDIO</div><audio ref={audioRef} controls preload="metadata" src={getMeetingAudioUrl(meeting.id)} /><small>Click a transcript timestamp to jump to that moment.</small></div>;
+    function togglePlayback() {
+        const audio = audioRef.current;
+        if (!audio) return;
+        if (audio.paused) audio.play().catch(() => { });
+        else audio.pause();
+    }
+
+    function skip(seconds) {
+        if (audioRef.current) audioRef.current.currentTime = Math.max(0, Math.min(duration || 0, audioRef.current.currentTime + seconds));
+    }
+
+    function changePlaybackRate() {
+        const rates = [1, 1.25, 1.5, 2];
+        const nextRate = rates[(rates.indexOf(playbackRate) + 1) % rates.length];
+        setPlaybackRate(nextRate);
+        if (audioRef.current) audioRef.current.playbackRate = nextRate;
+    }
+
+    return <section className="audio-player" aria-label="Meeting audio playback">
+        <audio ref={audioRef} preload="metadata" src={getMeetingAudioUrl(meeting.id)} />
+        <div className="audio-player-controls">
+            <button className="audio-skip-button" type="button" onClick={() => skip(-10)} aria-label="Back 10 seconds" title="Back 10 seconds"><Icon name="rewind" size={18} /><span>10</span></button>
+            <button className="audio-play-button" type="button" onClick={togglePlayback} aria-label={isPlaying ? 'Pause recording' : 'Play recording'} title={isPlaying ? 'Pause' : 'Play'}><Icon name={isPlaying ? 'pause' : 'play'} size={18} /></button>
+            <button className="audio-skip-button" type="button" onClick={() => skip(10)} aria-label="Forward 10 seconds" title="Forward 10 seconds"><Icon name="forward" size={18} /><span>10</span></button>
+        </div>
+        <div className="audio-timeline">
+            <div className="audio-time-labels"><span>{formatTime(currentTime)}</span><span>{duration ? formatTime(duration) : '--:--'}</span></div>
+            <input
+                className="audio-seek"
+                type="range"
+                min="0"
+                max={duration || 1}
+                step="0.1"
+                value={Math.min(currentTime, duration || 0)}
+                style={{ '--audio-progress': `${duration ? (currentTime / duration) * 100 : 0}%` }}
+                onChange={(event) => { if (audioRef.current) audioRef.current.currentTime = Number(event.target.value); }}
+                aria-label="Seek through recording"
+                disabled={!duration}
+            />
+        </div>
+        <button className="audio-speed-button" type="button" onClick={changePlaybackRate} aria-label={`Playback speed ${playbackRate} times`} title="Change playback speed">{playbackRate}×</button>
+        <small className="audio-hint">Click a transcript timestamp to jump to that moment.</small>
+    </section>;
 }
 
 function MeetingDetail({
@@ -1118,11 +1449,14 @@ function MeetingDetail({
     onDelete,
     onAddParticipant,
     onDeleteParticipant,
+    onRenameSpeakers,
 }) {
     const [showAddParticipant, setShowAddParticipant] = useState(false);
     const [newParticipantName, setNewParticipantName] = useState('');
     const [newParticipantEmail, setNewParticipantEmail] = useState('');
     const [newParticipantRole, setNewParticipantRole] = useState('');
+    const [detailTab, setDetailTab] = useState('conversation');
+    const transcriptGroups = useMemo(() => groupTranscript(meeting.transcript), [meeting.transcript]);
 
     function handleCreateParticipant(e) {
         e.preventDefault();
@@ -1139,12 +1473,12 @@ function MeetingDetail({
     }
 
     return <>
-        <button className="back-button" onClick={onBack}>← Back to meetings</button>
+        <button className="back-button" onClick={onBack}><Icon name="back" size={14} /> Conversations</button>
         <div className="detail-heading">
             <div>
-                <div className="eyebrow">{meeting.date || 'CAPTURED MEETING'}</div>
+                <div className="eyebrow">{formatMeetingDate(meeting)}</div>
                 {editingTitle ? <div className="title-editor"><input className="meeting-title-input" value={titleDraft} onChange={(event) => onTitleDraftChange(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') onSaveTitle(); if (event.key === 'Escape') onCancelTitleEdit(); }} autoFocus /><button className="title-save-button" onClick={onSaveTitle}>Save</button><button className="title-cancel-button" onClick={onCancelTitleEdit}>Cancel</button></div> : <div className="title-line"><h1>{meeting.title}</h1><button className="edit-title-button" onClick={onBeginTitleEdit} aria-label="Edit meeting name" title="Edit meeting name">Edit</button></div>}
-                <p className="detail-meta">{formatDuration(meeting.duration_seconds)} <span>·</span> {meeting.transcript?.length || 0} transcript segments <span>·</span> {meeting.action_items?.length || 0} action items <span>·</span> {meeting.participants?.length || 0} participants</p>
+                <p className="detail-meta">{formatDuration(meeting.duration_seconds)} <span>·</span> {meeting.transcript?.length || 0} segments <span>·</span> {meeting.action_items?.length || 0} action items <span>·</span> {meeting.participants?.length || 0} participants</p>
             </div>
             <div className="detail-header-actions">
                 <button className="icon-danger-button" onClick={onDelete} aria-label="Delete meeting" title="Delete meeting">
@@ -1158,42 +1492,65 @@ function MeetingDetail({
                 </button>
             </div>
         </div>
-        <section className="summary-banner">
-            <div className="summary-icon">✦</div>
-            <div className="summary-banner-body">
-                <div className="eyebrow">AI SUMMARY</div>
-                {meeting.summary
-                    ? <SummaryContent summary={meeting.summary} />
-                    : <p>This meeting has not been summarized yet.</p>}
-                {!meeting.summary && (
-                    <button className="generate-summary-button" onClick={onGenerateSummary} disabled={generatingSummary}>
-                        <span className="sparkle">✦</span>{generatingSummary ? 'Generating…' : 'Generate AI summary'}
-                    </button>
-                )}
-            </div>
-        </section>
-        <div className="detail-grid">
+        <div className="detail-tabs" role="tablist" aria-label="Meeting details">
+            <button className={`detail-tab ${detailTab === 'conversation' ? 'active' : ''}`} role="tab" aria-selected={detailTab === 'conversation'} onClick={() => setDetailTab('conversation')}>Conversation</button>
+            <button className={`detail-tab ${detailTab === 'summary' ? 'active' : ''}`} role="tab" aria-selected={detailTab === 'summary'} onClick={() => setDetailTab('summary')}>Summary</button>
+            <button className={`detail-tab ${detailTab === 'speakers' ? 'active' : ''}`} role="tab" aria-selected={detailTab === 'speakers'} onClick={() => setDetailTab('speakers')}>
+                Speakers <span className="detail-tab-count">{new Set((meeting.transcript || []).map((segment) => segment.speaker_id || segment.speaker).filter(Boolean)).size}</span>
+            </button>
+        </div>
+        <div className={`detail-grid ${detailTab === 'speakers' ? 'speakers-view' : ''}`}>
+            {detailTab === 'speakers' ? <SpeakerEditor meeting={meeting} onSave={onRenameSpeakers} /> : <>
+            {detailTab === 'summary' ? (
+                <section className="summary-banner">
+                    <div className="summary-icon"><Icon name="spark" size={16} /></div>
+                    <div className="summary-banner-body">
+                        <div className="eyebrow">AI summary</div>
+                        {meeting.summary
+                            ? <SummaryContent summary={meeting.summary} />
+                            : <p>This meeting has not been summarized yet.</p>}
+                        {!meeting.summary && (
+                            <button className="generate-summary-button" onClick={onGenerateSummary} disabled={generatingSummary}>
+                                <Icon name="spark" size={14} />{generatingSummary ? 'Generating…' : 'Generate AI summary'}
+                            </button>
+                        )}
+                    </div>
+                </section>
+            ) : (
             <div className="transcript-panel">
                 <div className="panel-heading">
-                    <div><div className="eyebrow">CONVERSATION</div><h3>Transcript</h3></div>
+                    <h3>Transcript</h3>
                     <div className="panel-heading-actions">
                         {!String(meeting.id).startsWith('demo-') && (
                             <button className="text-button" onClick={onRetryTranscriptPersistence} disabled={retryingTranscriptPersistence}>
-                                {retryingTranscriptPersistence ? 'Syncing…' : 'Sync from saved file'}
+                                {retryingTranscriptPersistence ? 'Syncing…' : 'Sync transcript'}
                             </button>
                         )}
-                        <button className="text-button">Export <span>↓</span></button>
                     </div>
                 </div>
-                {meeting.transcript?.length ? meeting.transcript.map((segment, index) => <div className="transcript-line" key={`${segment.start}-${index}`}><button className="timestamp">{formatTime(segment.start)}</button><div><strong>{segment.speaker?.replace('SPEAKER_', 'Speaker ')}</strong><p>{segment.text}</p></div></div>) : <div className="empty-state">Transcript segments will appear here after processing.</div>}
+                <MeetingAudio meeting={meeting} />
+                {transcriptGroups.length
+                    ? transcriptGroups.map((group, groupIndex) => (
+                        <div className="transcript-group" key={`${group.speaker}-${groupIndex}`}>
+                            <div className="speaker-avatar" style={{ backgroundColor: getAvatarColor(group.speaker) }}>{getInitials(group.speaker.replace('SPEAKER_', 'S '))}</div>
+                            <div className="transcript-group-body">
+                                <strong>{group.speaker?.replace('SPEAKER_', 'Speaker ')}</strong>
+                                {group.segments.map((segment, index) => (
+                                    <div className="transcript-line" key={`${segment.start}-${index}`}>
+                                        <button className="timestamp" type="button">{formatTime(segment.start)}</button>
+                                        <p>{segment.text}</p>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    ))
+                    : <div className="empty-state transcript-empty-state"><span className="transcript-empty-icon"><Icon name="spark" size={18} /></span><p>Transcript segments will appear here after processing.</p></div>}
             </div>
+            )}
             <aside className="detail-side">
                 <div className="panel participants-panel">
                     <div className="panel-heading">
-                        <div>
-                            <div className="eyebrow">ATTENDEES</div>
-                            <h3>Participants</h3>
-                        </div>
+                        <h3>Participants</h3>
                         <div className="panel-heading-actions">
                             <span className="count-badge">{meeting.participants?.length || 0}</span>
                             <button
@@ -1202,7 +1559,7 @@ function MeetingDetail({
                                 title={showAddParticipant ? 'Close' : 'Add participant'}
                                 aria-label="Add participant"
                             >
-                                {showAddParticipant ? '✕' : '+'}
+                                <Icon name={showAddParticipant ? 'close' : 'plus'} size={14} />
                             </button>
                         </div>
                     </div>
@@ -1272,7 +1629,7 @@ function MeetingDetail({
                                         title={`Remove ${participant.name}`}
                                         aria-label={`Remove ${participant.name}`}
                                     >
-                                        ×
+                                        <Icon name="close" size={12} />
                                     </button>
                                 )}
                             </div>
@@ -1283,16 +1640,17 @@ function MeetingDetail({
                     )}
                 </div>
                 <div className="panel">
-                    <div className="panel-heading"><div><div className="eyebrow">FOLLOW THROUGH</div><h3>Action items</h3></div><span className="count-badge">{meeting.action_items?.length || 0}</span></div>
+                    <div className="panel-heading"><h3>Action items</h3><span className="count-badge">{meeting.action_items?.length || 0}</span></div>
                     {meeting.action_items?.map((item) => <ActionRow key={item.id} item={{ ...item, meetingId: meeting.id, meetingTitle: meeting.title }} onToggle={onToggle} />)}
                     {!meeting.action_items?.length && <div className="empty-state">No action items found.</div>}
                 </div>
                 <div className="panel decisions-panel">
-                    <div className="panel-heading"><div><div className="eyebrow">AGREEMENTS</div><h3>Decisions</h3></div></div>
-                    {meeting.decisions?.map((decision) => <div className="decision" key={decision.id || decision.timestamp_seconds}><span>✓</span><p>{decision.decision || decision.text}</p></div>)}
+                    <div className="panel-heading"><h3>Decisions</h3></div>
+                    {meeting.decisions?.map((decision) => <div className="decision" key={decision.id || decision.timestamp_seconds}><span className="decision-check"><Icon name="check" size={14} /></span><p>{decision.decision || decision.text}</p></div>)}
                     {!meeting.decisions?.length && <div className="empty-state">No decisions found.</div>}
                 </div>
             </aside>
+            </>}
         </div>
     </>;
 }
@@ -1366,7 +1724,6 @@ function OrganizationMembers() {
     }
 
     return <section className="panel settings-panel members-panel">
-        <div className="eyebrow">ORGANIZATION</div>
         <h3>Team members</h3>
         <p className="settings-copy">Invite teammates to this workspace and manage their access.</p>
         {notice && <p className="settings-copy">{notice}</p>}
@@ -1415,24 +1772,21 @@ function Settings({ apiBaseUrl, apiOnline, workspaceName, onSaveApiBaseUrl, onSa
     const [draftUrl, setDraftUrl] = useState(apiBaseUrl);
     const [draftName, setDraftName] = useState(workspaceName);
     return <>
-        <PageIntro eyebrow="APPLICATION SETTINGS" title="Settings" />
+        <PageIntro eyebrow="Workspace" title="Settings" />
         <div className="settings-grid">
             <section className="panel settings-panel">
-                <div className="eyebrow">APPEARANCE</div>
-                <h3>Theme preference</h3>
-                <p className="settings-copy">
-                    Choose your interface appearance. You can also quickly toggle between light and dark anytime using the sun/moon button in the top navigation bar.
-                </p>
+                <h3>Appearance</h3>
+                <p className="settings-copy">Choose light or dark. You can also switch from the top bar.</p>
                 <div className="theme-options">
                     <button
                         type="button"
                         className={`theme-option-btn ${theme === 'light' ? 'active' : ''}`}
                         onClick={() => onSaveTheme('light')}
                     >
-                        <span className="theme-option-icon">☀️</span>
+                        <span className="theme-option-icon"><Icon name="sun" size={16} /></span>
                         <div>
-                            <strong>Light mode</strong>
-                            <small>Clean daylight palette</small>
+                            <strong>Light</strong>
+                            <small>Default workspace look</small>
                         </div>
                     </button>
                     <button
@@ -1440,18 +1794,17 @@ function Settings({ apiBaseUrl, apiOnline, workspaceName, onSaveApiBaseUrl, onSa
                         className={`theme-option-btn ${theme === 'dark' ? 'active' : ''}`}
                         onClick={() => onSaveTheme('dark')}
                     >
-                        <span className="theme-option-icon">🌙</span>
+                        <span className="theme-option-icon"><Icon name="moon" size={16} /></span>
                         <div>
-                            <strong>Dark mode</strong>
-                            <small>Sleek midnight palette</small>
+                            <strong>Dark</strong>
+                            <small>Lower contrast evenings</small>
                         </div>
                     </button>
                 </div>
             </section>
-            <section className="panel settings-panel"><div className="eyebrow">LOCAL PROFILE</div><h3>Workspace identity</h3><p className="settings-copy">Optional. This name stays on this computer and is only used for the greeting and local workspace label.</p><label className="settings-label" htmlFor="workspace-name">Your name</label><input id="workspace-name" className="settings-input" value={draftName} onChange={(event) => setDraftName(event.target.value)} placeholder="Leave blank for a private workspace" /><button className="primary-button" onClick={() => onSaveWorkspaceName(draftName)}>Save local name</button></section><section className="panel settings-panel"><div className="eyebrow">BACKEND</div><h3>Connection</h3><p className="settings-copy">The desktop app sends recordings and meeting queries to your configured local service.</p><label className="settings-label" htmlFor="api-url">API base URL</label><input id="api-url" className="settings-input" value={draftUrl} onChange={(event) => setDraftUrl(event.target.value)} /><div className="connection-state"><span className={`status-dot ${apiOnline ? 'online' : ''}`}></span>{apiOnline ? 'Connected' : 'Unavailable'}<span className="connection-url">{apiBaseUrl}</span></div><button className="primary-button" onClick={() => onSaveApiBaseUrl(draftUrl)}>Save and test connection</button></section>
+            <section className="panel settings-panel"><h3>Local profile</h3><p className="settings-copy">Optional. This name stays on this computer and is used for the greeting.</p><label className="settings-label" htmlFor="workspace-name">Your name</label><input id="workspace-name" className="settings-input" value={draftName} onChange={(event) => setDraftName(event.target.value)} placeholder="Leave blank for a private workspace" /><button className="primary-button" onClick={() => onSaveWorkspaceName(draftName)}>Save local name</button></section><section className="panel settings-panel"><h3>Connection</h3><p className="settings-copy">Recordings and meeting queries go to this local service.</p><label className="settings-label" htmlFor="api-url">API base URL</label><input id="api-url" className="settings-input" value={draftUrl} onChange={(event) => setDraftUrl(event.target.value)} /><div className="connection-state"><span className={`status-dot ${apiOnline ? 'online' : ''}`}></span>{apiOnline ? 'Connected' : 'Unavailable'}<span className="connection-url">{apiBaseUrl}</span></div><button className="primary-button" onClick={() => onSaveApiBaseUrl(draftUrl)}>Save and test connection</button></section>
             <section className="panel settings-panel">
-                <div className="eyebrow">AUDIO INPUT</div>
-                <h3>Microphone device</h3>
+                <h3>Microphone</h3>
                 <p className="settings-copy">
                     If Meet and this app conflict over your physical microphone, install a virtual
                     audio device (VB-Cable on Windows, BlackHole on macOS), set it as your Meet
@@ -1473,7 +1826,7 @@ function Settings({ apiBaseUrl, apiOnline, workspaceName, onSaveApiBaseUrl, onSa
                     ))}
                 </select>
             </section>
-            <section className="panel settings-panel"><div className="eyebrow">PRIVACY</div><h3>Local-first processing</h3><p className="settings-copy">Audio is sent only to the backend URL above. This client does not add cloud AI services or store meeting data in browser storage.</p><div className="capability-list"><div><span className="status-dot online"></span><strong>Microphone recording</strong><small>Captured in the desktop webview</small></div><div><span className="status-dot online"></span><strong>Transcription and diarization</strong><small>Provided by the Go backend</small></div><div><span className="status-dot"></span><strong>Semantic search and Q&amp;A</strong><small>Backend routes are not currently exposed</small></div></div></section>
+            <section className="panel settings-panel"><h3>Privacy</h3><p className="settings-copy">Audio is sent only to the backend URL above. This client does not add extra cloud AI services or store meeting data in browser storage.</p><div className="capability-list"><div><span className="status-dot online"></span><strong>Microphone recording</strong><small>Captured in the desktop webview</small></div><div><span className="status-dot online"></span><strong>Transcription and diarization</strong><small>Handled by the local backend</small></div><div><span className="status-dot"></span><strong>Semantic search and Q&amp;A</strong><small>Not exposed yet</small></div></div></section>
             <OrganizationMembers />
         </div>
     </>;

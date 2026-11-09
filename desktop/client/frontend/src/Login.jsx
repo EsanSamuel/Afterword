@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useAuth } from './AuthContext';
+import Icon from './Icon';
 
 export default function Login({ theme, toggleTheme }) {
     const { login, setupOrganization, acceptInvitation } = useAuth();
@@ -69,10 +70,11 @@ export default function Login({ theme, toggleTheme }) {
                             aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
                             title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
                         >
-                            {theme === 'dark' ? '☀️' : '🌙'}
+                            <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={16} />
                         </button>
                     )}
                 </div>
+                <p className="auth-lead">Sign in to capture and review your meetings.</p>
                 {mode !== 'accept' && (
                     <div className="auth-tabs">
                         <button type="button" className={mode === 'login' ? 'active' : ''} onClick={() => setMode('login')}>Log in</button>
