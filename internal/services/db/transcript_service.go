@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/google/uuid"
 
@@ -18,6 +19,16 @@ func NewTranscriptService(repo repository.TranscriptRepository) *TranscriptServi
 
 func (s *TranscriptService) CreateTranscriptSegment(ctx context.Context, seg repository.TranscriptSegment) (repository.TranscriptSegment, error) {
 	return s.repo.CreateTranscriptSegment(ctx, seg)
+}
+
+func (s *TranscriptService) CreateChunkTranscriptSegment(ctx context.Context, seg repository.TranscriptSegment) (repository.TranscriptSegment, error) {
+	chunkRepo, ok := s.repo.(interface {
+		CreateChunkTranscriptSegment(context.Context, repository.TranscriptSegment) (repository.TranscriptSegment, error)
+	})
+	if !ok {
+		return repository.TranscriptSegment{}, fmt.Errorf("transcript repository does not support chunk idempotency")
+	}
+	return chunkRepo.CreateChunkTranscriptSegment(ctx, seg)
 }
 
 func (s *TranscriptService) GetTranscriptSegment(ctx context.Context, id uuid.UUID) (repository.TranscriptSegment, error) {

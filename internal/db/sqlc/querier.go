@@ -15,6 +15,7 @@ type Querier interface {
 	AddOrganizationMember(ctx context.Context, arg AddOrganizationMemberParams) (OrganizationMember, error)
 	ConfirmMeetingSpeaker(ctx context.Context, arg ConfirmMeetingSpeakerParams) (MeetingSpeaker, error)
 	ConfirmSpeakerProfile(ctx context.Context, arg ConfirmSpeakerProfileParams) (SpeakerProfile, error)
+	CreateChunkTranscriptSegment(ctx context.Context, arg CreateChunkTranscriptSegmentParams) (TranscriptSegment, error)
 	CreateInvitation(ctx context.Context, arg CreateInvitationParams) (Invitation, error)
 	// db/queries/meetings.sql
 	CreateMeeting(ctx context.Context, arg CreateMeetingParams) (Meeting, error)

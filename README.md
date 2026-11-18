@@ -79,6 +79,11 @@ DB_USER=postgres
 DB_PASSWORD=
 DB_SSL_MODE=disable
 
+# Background job broker (required for transcription)
+REDIS_HOST=localhost
+REDIS_PORT=6379
+REDIS_PASSWORD=
+
 # LLM Provider ("ollama" or "gemini")
 LLM_PROVIDER=ollama
 
@@ -125,7 +130,26 @@ done
 
 ---
 
-### 4. Setup Ollama (Local AI Models)
+### 4. Start Redis (Asynq Job Queue)
+
+The backend requires Redis for its background transcription workers. On Ubuntu
+or WSL, install and start Redis, then check that it responds:
+
+```bash
+sudo apt-get install -y redis-server
+sudo service redis-server start
+redis-cli ping
+# PONG
+```
+
+For Docker Compose, start the `redis` service with `docker compose up -d redis`.
+The default backend settings are `REDIS_HOST=localhost` and `REDIS_PORT=6379`;
+set these in `.env` if Redis listens elsewhere. The current Asynq setup uses
+Redis database 0.
+
+---
+
+### 5. Setup Ollama (Local AI Models)
 
 Install [Ollama](https://ollama.com/) and pull the models used for summarization and vector embeddings:
 
@@ -141,7 +165,7 @@ ollama pull all-minilm
 
 ---
 
-### 5. Build Whisper.cpp (Local Speech-to-Text)
+### 6. Build Whisper.cpp (Local Speech-to-Text)
 
 Compile the `whisper-cli` binary and download the model:
 
@@ -182,7 +206,7 @@ go run ./cmd
 On startup, the backend automatically:
 1. Connects to PostgreSQL and verifies the connection pool.
 2. Initializes the configured LLM provider (**Ollama** or **Gemini**).
-3. Verifies Whisper transcription binary and models.
+3. Pings Redis and starts the Asynq workers. Startup fails if Redis is unavailable.
 4. Starts the Gin HTTP server on `http://localhost:8080`.
 
 Verify server health:
@@ -212,6 +236,27 @@ npm run dev
 ```
 
 The Vite dev server will run on `http://localhost:5173`.
+
+### Audio transcription jobs
+
+Uploaded recordings are split into five-minute WAV chunks by default. Meet,
+Teams, and Zoom recordings enqueue each completed chunk while capture continues.
+The worker transcribes each chunk and saves a `.transcript.json` file and a
+`.done` marker beside the WAV. When recording finishes, a finalization job
+combines the chunk transcripts, runs speaker diarization, and creates the
+meeting analysis.
+
+`AUDIO_CHUNK_DURATION_SECONDS` changes the chunk length (30–3600 seconds;
+default 300). The Asynq worker has two concurrent slots. New live chunks and
+recent recovery jobs use the higher-priority `live` queue; older recovery jobs
+use the lower-priority `default` queue. Priority affects which job starts next;
+it does not interrupt a Whisper or diarization process that is already running.
+
+On startup, the backend scans `audio/live_chunks` and re-enqueues chunks that
+have a `.ready.json` manifest but no `.done` marker, plus unfinished meeting
+finalizers. This lets interrupted work resume, but stale manifests can also
+repopulate Redis. Archived chunk folders outside `audio/live_chunks` are not
+scanned.
 
 ---
 
@@ -302,7 +347,7 @@ python/
   diarize.py             # Neural speaker diarization script (pyannote.audio)
   transcribe.py          # Faster-Whisper / OpenAI Whisper fallback script
 whisper/whisper.cpp/     # Whisper C++ submodule & local models
-audio/                   # Extracted 16kHz WAV audio files
+audio/                   # Normalized WAVs and live_chunks/<meeting-id> chunk state
 recordings/              # Incoming uploaded media storage (transient)
 transcripts/             # Merged transcript segment cache
 summaries/               # Meeting analysis and summary JSON outputs
@@ -314,9 +359,39 @@ architecture.md          # Comprehensive architecture and technical documentatio
 
 ## Troubleshooting
 
-- **Whisper executable not found:** Build `whisper.cpp` using CMake or ensure `faster-whisper` is installed in your Python environment. You can explicitly set `WHISPER_CLI_PATH` in `.env`.
+- **Redis connection error / background worker unavailable:** Start Redis and verify `redis-cli ping` returns `PONG`. The backend will not start its HTTP service without Redis.
+- **A chunk is not being processed:** Check the backend console for `[Audio Chunk] picked up` and `[Whisper] resolved`. The first confirms the worker received the task; the second reports whether it selected `whisper-cli` or the Python fallback. Check that the chunk has a `.ready.json` manifest and that no `.done` marker already exists. Active inference is not preempted by higher-priority tasks and may take several minutes per chunk on CPU.
+- **Whisper executable not found:** Build `whisper.cpp` using CMake or set `WHISPER_CLI_PATH` in `.env`. Python transcription is used only if the CLI or selected GGML model is unavailable.
 - **Whisper model not found:** Ensure `ggml-base.bin` exists in `whisper/whisper.cpp/` or `whisper/whisper.cpp/models/`, or set `WHISPER_MODEL_PATH` in `.env`.
 - **Ollama connection refused:** Ensure the Ollama daemon is running (`ollama serve` or Ollama desktop app) and that models `llama3.1` and `all-minilm` are pulled (`ollama list`).
 - **Database connection error:** Ensure PostgreSQL is running, the database exists (`meeting_notes`), and the `vector` extension is enabled (`CREATE EXTENSION IF NOT EXISTS vector;`).
 - **FFmpeg extraction failed:** Verify `ffmpeg` is installed and reachable via `ffmpeg -version`.
 - **Diarization warnings:** If `HF_TOKEN` is not set or unauthorized for `pyannote/speaker-diarization-3.1`, the system gracefully assigns segments to `SPEAKER_00` without failing the pipeline.
+
+### Reset the transcription queue
+
+To discard queued and active transcription work without deleting the saved WAVs:
+
+1. Stop the backend. Stop only its `python/diarize.py`, `python/transcribe.py`,
+   and `whisper-cli` child processes; avoid ending unrelated Python processes.
+2. In Ubuntu/WSL, delete only this app's Asynq keys from Redis database 0:
+
+   ```bash
+   for q in default live; do
+     redis-cli --scan --pattern "asynq:{${q}}:*" | xargs -r redis-cli DEL
+   done
+   ```
+
+3. Move the pending chunk folder outside the recovery scan so startup does not
+   enqueue the old manifests again. Run this in PowerShell from the repository
+   root; it preserves the chunk files in a timestamped archive:
+
+   ```powershell
+   $archive = "audio\live_chunks_archive_$(Get-Date -Format yyyyMMdd_HHmmss)"
+   Move-Item -LiteralPath "audio\live_chunks" -Destination $archive
+   New-Item -ItemType Directory -Path "audio\live_chunks" | Out-Null
+   ```
+
+4. Start the backend again. Archived chunks are preserved but will not be
+   transcribed automatically. Restore a meeting directory to `audio/live_chunks`
+   if you want startup recovery to process it later.

@@ -31,7 +31,7 @@ func main() {
 		storageDir = "./recordings"
 	}
 
-	maxSize := int64(100 * 1024 * 1024)
+	maxSize := int64(500 * 1024 * 1024)
 	if value := os.Getenv("MAX_RECORDING_BYTES"); value != "" {
 		if parsed, err := strconv.ParseInt(value, 10, 64); err == nil && parsed > 0 {
 			maxSize = parsed
@@ -77,11 +77,11 @@ func main() {
 	// background asynchronous processing via Asynq & Redis
 	jobManager := jobs.NewJobManager(cfg, transcribeService, meetingService, transcriptService, LOGGER)
 	if err := jobManager.Start(); err != nil {
-		fmt.Printf("warning: could not start background job worker: %v\n", err)
-	} else {
-		defer jobManager.Shutdown()
-		fmt.Println("Started background job worker (Asynq/Redis)")
+		fmt.Printf("ERROR: background job worker unavailable; Redis is required for transcription: %v\n", err)
+		return
 	}
+	defer jobManager.Shutdown()
+	fmt.Println("Started background job worker (Asynq/Redis)")
 
 	// handlers
 	authHandler := handlers.NewAuthHandler(authService)

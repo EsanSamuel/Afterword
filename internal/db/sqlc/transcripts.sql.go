@@ -11,6 +11,59 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const createChunkTranscriptSegment = `-- name: CreateChunkTranscriptSegment :one
+INSERT INTO transcript_segments (
+    meeting_id, start_time, end_time, speaker_id, speaker, text, chunk_index, chunk_segment_index
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+ON CONFLICT (meeting_id, chunk_index, chunk_segment_index)
+    WHERE chunk_index >= 0 AND chunk_segment_index >= 0
+DO UPDATE SET
+    start_time = EXCLUDED.start_time,
+    end_time = EXCLUDED.end_time,
+    speaker_id = EXCLUDED.speaker_id,
+    speaker = EXCLUDED.speaker,
+    text = EXCLUDED.text
+RETURNING id, meeting_id, start_time, end_time, speaker_id, speaker, text, created_at, chunk_index, chunk_segment_index
+`
+
+type CreateChunkTranscriptSegmentParams struct {
+	MeetingID         pgtype.UUID `json:"meeting_id"`
+	StartTime         float64     `json:"start_time"`
+	EndTime           float64     `json:"end_time"`
+	SpeakerID         string      `json:"speaker_id"`
+	Speaker           pgtype.Text `json:"speaker"`
+	Text              string      `json:"text"`
+	ChunkIndex        int32       `json:"chunk_index"`
+	ChunkSegmentIndex int32       `json:"chunk_segment_index"`
+}
+
+func (q *Queries) CreateChunkTranscriptSegment(ctx context.Context, arg CreateChunkTranscriptSegmentParams) (TranscriptSegment, error) {
+	row := q.db.QueryRow(ctx, createChunkTranscriptSegment,
+		arg.MeetingID,
+		arg.StartTime,
+		arg.EndTime,
+		arg.SpeakerID,
+		arg.Speaker,
+		arg.Text,
+		arg.ChunkIndex,
+		arg.ChunkSegmentIndex,
+	)
+	var i TranscriptSegment
+	err := row.Scan(
+		&i.ID,
+		&i.MeetingID,
+		&i.StartTime,
+		&i.EndTime,
+		&i.SpeakerID,
+		&i.Speaker,
+		&i.Text,
+		&i.CreatedAt,
+		&i.ChunkIndex,
+		&i.ChunkSegmentIndex,
+	)
+	return i, err
+}
+
 const createTranscriptSegment = `-- name: CreateTranscriptSegment :one
 INSERT INTO
     transcript_segments (
@@ -24,7 +77,7 @@ INSERT INTO
 VALUES
     ($1, $2, $3, $4, $5, $6)
 RETURNING
-    id, meeting_id, start_time, end_time, speaker_id, speaker, text, created_at
+    id, meeting_id, start_time, end_time, speaker_id, speaker, text, created_at, chunk_index, chunk_segment_index
 `
 
 type CreateTranscriptSegmentParams struct {
@@ -56,6 +109,8 @@ func (q *Queries) CreateTranscriptSegment(ctx context.Context, arg CreateTranscr
 		&i.Speaker,
 		&i.Text,
 		&i.CreatedAt,
+		&i.ChunkIndex,
+		&i.ChunkSegmentIndex,
 	)
 	return i, err
 }
@@ -84,7 +139,7 @@ func (q *Queries) DeleteTranscriptSegmentsByMeeting(ctx context.Context, meeting
 
 const getTranscriptSegment = `-- name: GetTranscriptSegment :one
 SELECT
-    id, meeting_id, start_time, end_time, speaker_id, speaker, text, created_at
+    id, meeting_id, start_time, end_time, speaker_id, speaker, text, created_at, chunk_index, chunk_segment_index
 FROM
     transcript_segments
 WHERE
@@ -105,13 +160,15 @@ func (q *Queries) GetTranscriptSegment(ctx context.Context, id pgtype.UUID) (Tra
 		&i.Speaker,
 		&i.Text,
 		&i.CreatedAt,
+		&i.ChunkIndex,
+		&i.ChunkSegmentIndex,
 	)
 	return i, err
 }
 
 const listTranscriptSegments = `-- name: ListTranscriptSegments :many
 SELECT
-    id, meeting_id, start_time, end_time, speaker_id, speaker, text, created_at
+    id, meeting_id, start_time, end_time, speaker_id, speaker, text, created_at, chunk_index, chunk_segment_index
 FROM
     transcript_segments
 WHERE
@@ -138,6 +195,8 @@ func (q *Queries) ListTranscriptSegments(ctx context.Context, meetingID pgtype.U
 			&i.Speaker,
 			&i.Text,
 			&i.CreatedAt,
+			&i.ChunkIndex,
+			&i.ChunkSegmentIndex,
 		); err != nil {
 			return nil, err
 		}
@@ -157,7 +216,7 @@ WHERE
     meeting_id = $2
     AND speaker_id = $3
 RETURNING
-    id, meeting_id, start_time, end_time, speaker_id, speaker, text, created_at
+    id, meeting_id, start_time, end_time, speaker_id, speaker, text, created_at, chunk_index, chunk_segment_index
 `
 
 type UpdateSpeakersParams struct {
@@ -184,6 +243,8 @@ func (q *Queries) UpdateSpeakers(ctx context.Context, arg UpdateSpeakersParams) 
 			&i.Speaker,
 			&i.Text,
 			&i.CreatedAt,
+			&i.ChunkIndex,
+			&i.ChunkSegmentIndex,
 		); err != nil {
 			return nil, err
 		}
@@ -202,11 +263,11 @@ SET
     start_time = $3,
     end_time = $4,
     speaker = $5,
-    updated_at = NOW()
+    speaker_id = $6
 WHERE
     id = $1
 RETURNING
-    id, meeting_id, start_time, end_time, speaker_id, speaker, text, created_at
+    id, meeting_id, start_time, end_time, speaker_id, speaker, text, created_at, chunk_index, chunk_segment_index
 `
 
 type UpdateTranscriptSegmentParams struct {
@@ -215,6 +276,7 @@ type UpdateTranscriptSegmentParams struct {
 	StartTime float64     `json:"start_time"`
 	EndTime   float64     `json:"end_time"`
 	Speaker   pgtype.Text `json:"speaker"`
+	SpeakerID string      `json:"speaker_id"`
 }
 
 func (q *Queries) UpdateTranscriptSegment(ctx context.Context, arg UpdateTranscriptSegmentParams) (TranscriptSegment, error) {
@@ -224,6 +286,7 @@ func (q *Queries) UpdateTranscriptSegment(ctx context.Context, arg UpdateTranscr
 		arg.StartTime,
 		arg.EndTime,
 		arg.Speaker,
+		arg.SpeakerID,
 	)
 	var i TranscriptSegment
 	err := row.Scan(
@@ -235,6 +298,8 @@ func (q *Queries) UpdateTranscriptSegment(ctx context.Context, arg UpdateTranscr
 		&i.Speaker,
 		&i.Text,
 		&i.CreatedAt,
+		&i.ChunkIndex,
+		&i.ChunkSegmentIndex,
 	)
 	return i, err
 }

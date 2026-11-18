@@ -41,7 +41,7 @@ SET
     start_time = $3,
     end_time = $4,
     speaker = $5,
-    updated_at = NOW()
+    speaker_id = $6
 WHERE
     id = $1
 RETURNING
@@ -66,3 +66,17 @@ WHERE
     AND speaker_id = $3
 RETURNING
     *;
+
+-- name: CreateChunkTranscriptSegment :one
+INSERT INTO transcript_segments (
+    meeting_id, start_time, end_time, speaker_id, speaker, text, chunk_index, chunk_segment_index
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+ON CONFLICT (meeting_id, chunk_index, chunk_segment_index)
+    WHERE chunk_index >= 0 AND chunk_segment_index >= 0
+DO UPDATE SET
+    start_time = EXCLUDED.start_time,
+    end_time = EXCLUDED.end_time,
+    speaker_id = EXCLUDED.speaker_id,
+    speaker = EXCLUDED.speaker,
+    text = EXCLUDED.text
+RETURNING *;

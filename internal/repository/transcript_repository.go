@@ -12,14 +12,16 @@ import (
 )
 
 type TranscriptSegment struct {
-	ID        uuid.UUID `json:"id"`
-	MeetingID uuid.UUID `json:"meeting_id"`
-	StartTime float64   `json:"start_time"`
-	EndTime   float64   `json:"end_time"`
-	SpeakerID string    `json:"speaker_id"`
-	Speaker   string    `json:"speaker"`
-	Text      string    `json:"text"`
-	CreatedAt time.Time `json:"created_at"`
+	ID                uuid.UUID `json:"id"`
+	MeetingID         uuid.UUID `json:"meeting_id"`
+	StartTime         float64   `json:"start_time"`
+	EndTime           float64   `json:"end_time"`
+	SpeakerID         string    `json:"speaker_id"`
+	Speaker           string    `json:"speaker"`
+	Text              string    `json:"text"`
+	CreatedAt         time.Time `json:"created_at"`
+	ChunkIndex        int32     `json:"-"`
+	ChunkSegmentIndex int32     `json:"-"`
 }
 
 type UpdateSpeakerParams struct {
@@ -61,6 +63,23 @@ func (r *transcriptRepository) CreateTranscriptSegment(ctx context.Context, s Tr
 	return segmentFromRow(row), nil
 }
 
+func (r *transcriptRepository) CreateChunkTranscriptSegment(ctx context.Context, s TranscriptSegment) (TranscriptSegment, error) {
+	row, err := r.q.CreateChunkTranscriptSegment(ctx, sqlc.CreateChunkTranscriptSegmentParams{
+		MeetingID:         pgtype.UUID{Bytes: s.MeetingID, Valid: true},
+		StartTime:         s.StartTime,
+		EndTime:           s.EndTime,
+		SpeakerID:         s.SpeakerID,
+		Speaker:           pgtype.Text{String: s.Speaker, Valid: s.Speaker != ""},
+		Text:              s.Text,
+		ChunkIndex:        s.ChunkIndex,
+		ChunkSegmentIndex: s.ChunkSegmentIndex,
+	})
+	if err != nil {
+		return TranscriptSegment{}, err
+	}
+	return segmentFromRow(row), nil
+}
+
 func (r *transcriptRepository) GetTranscriptSegment(ctx context.Context, id uuid.UUID) (TranscriptSegment, error) {
 	row, err := r.q.GetTranscriptSegment(ctx, pgtype.UUID{Bytes: id, Valid: true})
 	if err != nil {
@@ -88,6 +107,7 @@ func (r *transcriptRepository) UpdateTranscriptSegment(ctx context.Context, s Tr
 		StartTime: s.StartTime,
 		EndTime:   s.EndTime,
 		Speaker:   pgtype.Text{String: s.Speaker, Valid: s.Speaker != ""},
+		SpeakerID: s.SpeakerID,
 	})
 	if err != nil {
 		return TranscriptSegment{}, err
@@ -117,13 +137,15 @@ func (r *transcriptRepository) DeleteTranscriptSegmentsByMeeting(ctx context.Con
 
 func segmentFromRow(row sqlc.TranscriptSegment) TranscriptSegment {
 	return TranscriptSegment{
-		ID:        uuid.UUID(row.ID.Bytes),
-		MeetingID: uuid.UUID(row.MeetingID.Bytes),
-		StartTime: row.StartTime,
-		EndTime:   row.EndTime,
-		SpeakerID: row.SpeakerID,
-		Speaker:   row.Speaker.String,
-		Text:      row.Text,
-		CreatedAt: row.CreatedAt.Time,
+		ID:                uuid.UUID(row.ID.Bytes),
+		MeetingID:         uuid.UUID(row.MeetingID.Bytes),
+		StartTime:         row.StartTime,
+		EndTime:           row.EndTime,
+		SpeakerID:         row.SpeakerID,
+		Speaker:           row.Speaker.String,
+		Text:              row.Text,
+		CreatedAt:         row.CreatedAt.Time,
+		ChunkIndex:        row.ChunkIndex,
+		ChunkSegmentIndex: row.ChunkSegmentIndex,
 	}
 }

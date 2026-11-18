@@ -69,9 +69,11 @@ type WhisperResult struct {
 }
 
 type WhisperEntry struct {
-	Timestamps Timestamps `json:"timestamps"`
-	Offsets    Offsets    `json:"offsets"`
-	Text       string     `json:"text"`
+	Timestamps        Timestamps `json:"timestamps"`
+	Offsets           Offsets    `json:"offsets"`
+	Text              string     `json:"text"`
+	ChunkIndex        int32      `json:"-"`
+	ChunkSegmentIndex int32      `json:"-"`
 }
 
 type Timestamps struct {
@@ -91,11 +93,13 @@ type DiarizationSegment struct {
 }
 
 type MergedSegment struct {
-	Start     float64 `json:"start"`
-	End       float64 `json:"end"`
-	SpeakerID string  `json:"speaker_id"`
-	Speaker   string  `json:"speaker"`
-	Text      string  `json:"text"`
+	Start             float64 `json:"start"`
+	End               float64 `json:"end"`
+	SpeakerID         string  `json:"speaker_id"`
+	Speaker           string  `json:"speaker"`
+	Text              string  `json:"text"`
+	ChunkIndex        int32   `json:"-"`
+	ChunkSegmentIndex int32   `json:"-"`
 }
 
 type UpdateTranscriptSegmentSpeaker struct {
@@ -410,6 +414,8 @@ func (s *transcribeService) TranscribeWAV(audioPath, audioID, modelPath string) 
 	// 2. Resolve Model Paths and Adaptive Route based on audio duration
 	audioDuration := probeAudioDuration(audioPath)
 	primaryModel, fallbackModel, routingReason := s.resolveModelPaths(modelPath, audioDuration)
+	fmt.Printf("[Whisper] resolved cli=%q cli_exists=%t model=%q model_exists=%t audio=%q duration=%.1fs\n",
+		cliPath, fileExists(cliPath), primaryModel, fileExists(primaryModel), audioPath, audioDuration)
 	if routingReason != "" {
 		fmt.Printf("[Whisper Adaptive] %s\n", routingReason)
 	}
@@ -461,6 +467,8 @@ func (s *transcribeService) TranscribeWAV(audioPath, audioID, modelPath string) 
 		if modelName == "" {
 			modelName = "base"
 		}
+		fmt.Printf("[Whisper] whisper-cli unavailable or model missing; starting Python fallback executable=%q script=%q model=%q audio=%q\n",
+			pythonPath, scriptPath, modelName, audioPath)
 		cmd := exec.Command(pythonPath, scriptPath, audioPath, modelName)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
@@ -502,11 +510,13 @@ func (s *transcribeService) MergeTranscriptionWithDiarization(transcription *Whi
 			}
 		}
 		merged = append(merged, MergedSegment{
-			Start:     float64(w.Offsets.From) / 1000,
-			End:       float64(w.Offsets.To) / 1000,
-			SpeakerID: bestSpeaker,
-			Speaker:   bestSpeaker,
-			Text:      w.Text,
+			Start:             float64(w.Offsets.From) / 1000,
+			End:               float64(w.Offsets.To) / 1000,
+			SpeakerID:         bestSpeaker,
+			Speaker:           bestSpeaker,
+			Text:              w.Text,
+			ChunkIndex:        w.ChunkIndex,
+			ChunkSegmentIndex: w.ChunkSegmentIndex,
 		})
 	}
 

@@ -344,12 +344,15 @@ function AppShell({ theme, toggleTheme, setTheme }) {
     const [query, setQuery] = useState('');
     const [apiOnline, setApiOnline] = useState(false);
     const [uploading, setUploading] = useState(false);
+    const [importTranscript, setImportTranscript] = useState([]);
     const [meetUrl, setMeetUrl] = useState('');
     const [teamsUrl, setTeamsUrl] = useState('');
     const [zoomUrl, setZoomUrl] = useState('');
     const [joinBotModalOpen, setJoinBotModalOpen] = useState(false);
     const [selectedBotProvider, setSelectedBotProvider] = useState('google-meet');
     const [joiningBot, setJoiningBot] = useState(false);
+    const [liveBotMeetingId, setLiveBotMeetingId] = useState(null);
+    const [liveBotTranscript, setLiveBotTranscript] = useState([]);
     const [notice, setNotice] = useState('');
     const [apiBaseUrl, setApiBaseUrl] = useState(getApiBaseUrl);
     const [workspaceName, setWorkspaceName] = useState(() => localStorage.getItem('afterword.workspaceName') || '');
@@ -373,6 +376,25 @@ function AppShell({ theme, toggleTheme, setTheme }) {
     const meetProgressTimerRef = useRef(null);
     const audioMonitorTimerRef = useRef(null);
     const audioSignalDetectedRef = useRef(false);
+
+    useEffect(() => {
+        if (!joiningBot || !liveBotMeetingId) return undefined;
+        let active = true;
+        const refreshLiveTranscript = async () => {
+            try {
+                const transcript = await api.transcript.list(liveBotMeetingId);
+                if (active) setLiveBotTranscript(Array.isArray(transcript) ? transcript : []);
+            } catch {
+                // The meeting row may not exist until the backend accepts the bot request.
+            }
+        };
+        refreshLiveTranscript();
+        const interval = window.setInterval(refreshLiveTranscript, 5000);
+        return () => {
+            active = false;
+            window.clearInterval(interval);
+        };
+    }, [joiningBot, liveBotMeetingId]);
 
     async function loadMeetingsFromDatabase() {
         try {
@@ -630,7 +652,9 @@ function AppShell({ theme, toggleTheme, setTheme }) {
 
     async function processRecording(file) {
         if (!file) return;
+        let transcriptInterval = null;
         setUploading(true);
+        setImportTranscript([]);
         setNotice('Uploading recording to server...');
         try {
             const result = await api.recordings.upload(file);
@@ -638,7 +662,19 @@ function AppShell({ theme, toggleTheme, setTheme }) {
             const meetingId = result.meeting_id;
             setNotice('Recording uploaded. Queued for processing...');
 
+            const refreshTranscript = async () => {
+                try {
+                    const transcript = await api.transcript.list(meetingId);
+                    setImportTranscript(Array.isArray(transcript) ? transcript : []);
+                } catch (error) {
+                    console.error('Could not refresh imported transcript', error);
+                }
+            };
+            refreshTranscript();
+            transcriptInterval = window.setInterval(refreshTranscript, 5000);
+
             const finishMeeting = async () => {
+                if (transcriptInterval) window.clearInterval(transcriptInterval);
                 const [meetingDetails, transcript, decisions, actionItems, participants] = await Promise.all([
                     api.meetings.get(meetingId),
                     api.transcript.list(meetingId),
@@ -657,6 +693,7 @@ function AppShell({ theme, toggleTheme, setTheme }) {
                 });
                 setMeetings((current) => [meeting, ...current.filter((m) => m.id !== meeting.id)]);
                 openMeeting(meeting.id);
+                setImportTranscript(transcript);
                 setUploading(false);
             };
 
@@ -672,6 +709,7 @@ function AppShell({ theme, toggleTheme, setTheme }) {
                             await finishMeeting();
                         } else if (status.processing_status === 'FAILED') {
                             clearInterval(interval);
+                            if (transcriptInterval) window.clearInterval(transcriptInterval);
                             setNotice(`Processing failed: ${status.error_message || 'Unknown error'}`);
                             setUploading(false);
                         }
@@ -705,6 +743,7 @@ function AppShell({ theme, toggleTheme, setTheme }) {
                 pollMeeting();
             }
         } catch (error) {
+            if (transcriptInterval) window.clearInterval(transcriptInterval);
             setApiOnline(false);
             const downloadUrl = URL.createObjectURL(file);
             const link = document.createElement('a');
@@ -738,16 +777,20 @@ function AppShell({ theme, toggleTheme, setTheme }) {
         })[selectedBotProvider].trim();
         if (!link || joiningBot) return;
 
+        const meetingId = crypto.randomUUID();
+        setLiveBotMeetingId(meetingId);
+        setLiveBotTranscript([]);
         setJoiningBot(true);
         setNotice(`${platformName} bot is joining and recording. This may take until the meeting ends...`);
         try {
             const result = await ({
-                'google-meet': () => api.recordings.joinMeet(link),
-                'microsoft-teams': () => api.recordings.joinTeams(link),
-                zoom: () => api.recordings.joinZoom(link),
+                'google-meet': () => api.recordings.joinMeet(link, { meeting_id: meetingId }),
+                'microsoft-teams': () => api.recordings.joinTeams(link, { meeting_id: meetingId }),
+                zoom: () => api.recordings.joinZoom(link, { meeting_id: meetingId }),
             })[selectedBotProvider]();
             setApiOnline(true);
             setJoiningBot(false);
+            setLiveBotMeetingId(null);
             setJoinBotModalOpen(false);
             if (selectedBotProvider === 'microsoft-teams') setTeamsUrl('');
             else if (selectedBotProvider === 'zoom') setZoomUrl('');
@@ -760,14 +803,39 @@ function AppShell({ theme, toggleTheme, setTheme }) {
                 console.error('Could not load newly captured meeting', error);
             }
 
+            let lastTranscriptRefreshAt = 0;
+            let lastProcessingStatus = '';
+            const refreshMeetingTranscript = async () => {
+                const rows = await api.transcript.list(result.meeting_id);
+                const transcript = normalizeMeeting({ transcript: rows }).transcript;
+                setMeetings((current) => current.map((item) => item.id === result.meeting_id
+                    ? { ...item, transcript }
+                    : item));
+            };
             clearInterval(meetProgressTimerRef.current);
             meetProgressTimerRef.current = setInterval(async () => {
                 try {
                     const status = await api.meetings.progress(result.meeting_id);
                     const step = status.current_step || 'Processing';
                     const progress = status.processing_progress ? ` (${status.processing_progress}%)` : '';
+                    const refreshDue = Date.now() - lastTranscriptRefreshAt >= 10000;
+                    const diarizationFinished = status.processing_status === 'SUMMARIZING' && lastProcessingStatus !== 'SUMMARIZING';
+                    lastProcessingStatus = status.processing_status;
+                    if (diarizationFinished || refreshDue) {
+                        lastTranscriptRefreshAt = Date.now();
+                        try {
+                            await refreshMeetingTranscript();
+                        } catch (error) {
+                            console.error('Could not refresh meeting transcript during processing', error);
+                        }
+                    }
                     if (status.processing_status === 'FAILED') {
                         clearInterval(meetProgressTimerRef.current);
+                        try {
+                            await refreshMeetingTranscript();
+                        } catch (error) {
+                            console.error('Could not load transcript after processing failed', error);
+                        }
                         setNotice(`Meeting processing failed: ${status.error_message || 'Unknown error'}`);
                     } else if (status.processing_status === 'COMPLETED') {
                         clearInterval(meetProgressTimerRef.current);
@@ -796,6 +864,7 @@ function AppShell({ theme, toggleTheme, setTheme }) {
             }, 2000);
         } catch (error) {
             setJoiningBot(false);
+            setLiveBotMeetingId(null);
             setNotice(error instanceof Error ? `Could not record ${platformName}: ${error.message}` : `Could not record ${platformName}.`);
         }
     }
@@ -1028,7 +1097,20 @@ function AppShell({ theme, toggleTheme, setTheme }) {
                     </>}
                 </div>
                 <input ref={fileInput} type="file" accept="audio/*,video/*,.webm,.mp4" hidden onChange={uploadRecording} />
-                {uploading && <div className="processing"><span className="spinner"></span><div><strong>Analyzing your recording</strong><small>Transcription, speakers, and takeaways</small></div></div>}
+                {uploading && <section className="processing import-processing" aria-live="polite">
+                    <div className="import-processing-heading"><span className="spinner"></span><div><strong>Analyzing your recording</strong><small>Transcript segments appear as audio chunks finish processing</small></div></div>
+                    <div className="import-live-transcript">
+                        {importTranscript.length ? importTranscript.map((segment, index) => {
+                            const speaker = segment.speaker && segment.speaker !== 'SPEAKER_PENDING'
+                                ? segment.speaker
+                                : 'Speaker identification pending';
+                            const start = Number(segment.start ?? segment.start_time ?? 0);
+                            return <article className="import-live-line" key={segment.id || `${start}-${index}`}>
+                                <time>{formatTime(start)}</time><div><strong>{speaker}</strong><p>{segment.text}</p></div>
+                            </article>;
+                        }) : <p className="import-live-empty">Waiting for the first transcript chunk…</p>}
+                    </div>
+                </section>}
                 {joinBotModalOpen && <JoinBotModal
                     meetUrl={meetUrl}
                     onMeetUrlChange={setMeetUrl}
@@ -1043,6 +1125,8 @@ function AppShell({ theme, toggleTheme, setTheme }) {
                     joining={joiningBot}
                     selectedProvider={selectedBotProvider}
                     onSelectProvider={setSelectedBotProvider}
+                    liveTranscript={liveBotTranscript}
+                    liveMeetingId={liveBotMeetingId}
                 />}
             </main>
         </div>
@@ -1191,7 +1275,7 @@ function MeetingLibrary({ meetings, query, setQuery, onOpenMeeting, onUpload, on
     </>;
 }
 
-function JoinBotModal({ meetUrl, onMeetUrlChange, teamsUrl, onTeamsUrlChange, zoomUrl, onZoomUrlChange, onClose, onJoin, joining, selectedProvider, onSelectProvider }) {
+function JoinBotModal({ meetUrl, onMeetUrlChange, teamsUrl, onTeamsUrlChange, zoomUrl, onZoomUrlChange, onClose, onJoin, joining, selectedProvider, onSelectProvider, liveTranscript = [], liveMeetingId }) {
     function handleKeyDown(event) {
         if (event.key === 'Escape' && !joining) onClose();
     }
@@ -1236,7 +1320,27 @@ function JoinBotModal({ meetUrl, onMeetUrlChange, teamsUrl, onTeamsUrlChange, zo
                 <input id="zoom-url" type="url" value={zoomUrl} onChange={(event) => onZoomUrlChange(event.target.value)} placeholder="https://zoom.us/j/123456789" required disabled={joining} autoFocus />
                 <button className="primary-button" type="submit" disabled={joining}>{joining ? 'Joining and recording…' : 'Join and record'}</button>
             </form>}
-            {joining && <p className="bot-modal-wait">The bot is working. Keep this window open until it has joined and finished recording.</p>}
+            {joining && <>
+                <p className="bot-modal-wait">The bot is working. Transcript segments appear here as each audio chunk finishes processing.</p>
+                <section className="bot-live-transcript" aria-live="polite" aria-label="Live meeting transcript">
+                    <div className="bot-live-transcript-heading">
+                        <strong>Live transcript</strong>
+                        <span>{liveTranscript.length ? `${liveTranscript.length} segments` : 'Waiting for first chunk'}</span>
+                    </div>
+                    {liveTranscript.length ? <div className="bot-live-transcript-list">
+                        {liveTranscript.map((segment, index) => {
+                            const speaker = segment.speaker && segment.speaker !== 'SPEAKER_PENDING'
+                                ? segment.speaker
+                                : 'Speaker identification pending';
+                            const start = Number(segment.start ?? segment.start_time ?? 0);
+                            return <article className="bot-live-transcript-line" key={segment.id || `${start}-${index}`}>
+                                <time>{formatTime(start)}</time>
+                                <div><strong>{speaker}</strong><p>{segment.text}</p></div>
+                            </article>;
+                        })}
+                    </div> : <p className="bot-live-transcript-empty">{liveMeetingId ? 'Transcription begins when the first audio chunk is ready.' : 'Connecting to the meeting…'}</p>}
+                </section>
+            </>}
         </section>
     </div>;
 }

@@ -34,6 +34,7 @@ import (
 	"syscall"
 	"time"
 
+	"example.com/internal/services"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
@@ -46,17 +47,20 @@ import (
 // RecorderConfig holds all runtime configuration for a single recording session.
 // CLI flags override environment variables, which override defaults.
 type RecorderConfig struct {
-	MeetingURL  string
-	BotName     string
-	OutputWAV   string
-	AttachURL   string // empty = launch mode
-	Headless    bool
-	BrowserPath string // empty = chromedp default discovery
-	DebugDir    string
-	MaxMinutes  int
-	LobbyMin    int // lobby/admission timeout in minutes
-	RunID       string
-	ProfileDir  string // browser user-data-dir (launch mode only)
+	MeetingURL    string
+	BotName       string
+	OutputWAV     string
+	AttachURL     string // empty = launch mode
+	Headless      bool
+	BrowserPath   string // empty = chromedp default discovery
+	DebugDir      string
+	MaxMinutes    int
+	LobbyMin      int // lobby/admission timeout in minutes
+	RunID         string
+	ProfileDir    string // browser user-data-dir (launch mode only)
+	MeetingID     string
+	ChunkDir      string
+	ChunkDuration time.Duration
 }
 
 const (
@@ -952,16 +956,204 @@ func zoomAnnounce(ctx context.Context) {
 // ---------- audio chunks -> file -> wav ----------
 
 type chunkWriter struct {
-	mu sync.Mutex
-	f  *os.File
+	mu      sync.Mutex
+	cond    *sync.Cond
+	f       *os.File
+	written int64
+	closed  bool
+	live    *livePCMProcessor
+}
+
+func newChunkWriter(f *os.File) *chunkWriter {
+	w := &chunkWriter{f: f}
+	w.cond = sync.NewCond(&w.mu)
+	return w
 }
 
 func (w *chunkWriter) write(b []byte) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if _, err := w.f.Write(b); err != nil {
-		log.Printf("write chunk: %v", err)
+	if w.closed {
+		return
 	}
+	n, err := w.f.Write(b)
+	if err != nil {
+		log.Printf("write chunk: %v", err)
+		return
+	}
+	w.written += int64(n)
+	w.cond.Broadcast()
+}
+
+func (w *chunkWriter) closeAndWait() error {
+	w.mu.Lock()
+	w.closed = true
+	w.cond.Broadcast()
+	w.mu.Unlock()
+	if w.live == nil {
+		return nil
+	}
+	return w.live.closeAndWait()
+}
+
+type livePCMProcessor struct {
+	stdin      io.WriteCloser
+	cmd        *exec.Cmd
+	chunker    *services.AudioChunker
+	writer     *chunkWriter
+	readerDone chan error
+	pumpDone   chan error
+}
+
+func startLivePCMProcessor(writer *chunkWriter, meetingID, outputDir string, chunkDuration time.Duration) (*livePCMProcessor, error) {
+	chunker, err := services.NewAudioChunker(meetingID, outputDir, 16000, 1, 16, chunkDuration)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "webm", "-i", "pipe:0", "-vn", "-ac", "1", "-ar", "16000", "-acodec", "pcm_s16le", "-f", "s16le", "pipe:1")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdin.Close()
+		return nil, err
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		return nil, fmt.Errorf("starting live audio decoder: %w", err)
+	}
+	p := &livePCMProcessor{stdin: stdin, cmd: cmd, chunker: chunker, writer: writer, readerDone: make(chan error, 1), pumpDone: make(chan error, 1)}
+	go func() {
+		buf := make([]byte, 64*1024)
+		var processingErr error
+		for {
+			n, readErr := stdout.Read(buf)
+			if n > 0 && processingErr == nil {
+				ready, chunkErr := chunker.WritePCM(buf[:n])
+				if chunkErr != nil {
+					processingErr = chunkErr
+				}
+				for _, chunk := range ready {
+					if err := writeChunkReady(chunk); err != nil {
+						processingErr = err
+						break
+					}
+				}
+			}
+			if readErr != nil {
+				if readErr != io.EOF {
+					if processingErr != nil {
+						p.readerDone <- fmt.Errorf("%w (decoder output: %v)", processingErr, readErr)
+					} else {
+						p.readerDone <- readErr
+					}
+				} else {
+					p.readerDone <- processingErr
+				}
+				return
+			}
+		}
+	}()
+	go p.pumpWebM()
+	return p, nil
+}
+
+func (p *livePCMProcessor) pumpWebM() {
+	var pumpErr error
+	buf := make([]byte, 64*1024)
+	var offset int64
+	for {
+		p.writer.mu.Lock()
+		for offset >= p.writer.written && !p.writer.closed {
+			p.writer.cond.Wait()
+		}
+		available := p.writer.written - offset
+		closed := p.writer.closed
+		p.writer.mu.Unlock()
+		if available == 0 && closed {
+			break
+		}
+		n := int64(len(buf))
+		if n > available {
+			n = available
+		}
+		read, err := p.writer.f.ReadAt(buf[:n], offset)
+		if err != nil && err != io.EOF {
+			pumpErr = err
+			break
+		}
+		if read == 0 {
+			pumpErr = io.ErrUnexpectedEOF
+			break
+		}
+		written, err := p.stdin.Write(buf[:read])
+		offset += int64(read)
+		if err != nil {
+			pumpErr = err
+			break
+		}
+		if written != read {
+			pumpErr = io.ErrShortWrite
+			break
+		}
+	}
+	if err := p.stdin.Close(); pumpErr == nil && err != nil {
+		pumpErr = err
+	}
+	// Drain decoder output before Wait closes the StdoutPipe. Otherwise a large
+	// final PCM write can be truncated while FFmpeg is shutting down.
+	readErr := <-p.readerDone
+	waitErr := p.cmd.Wait()
+	if pumpErr == nil {
+		pumpErr = waitErr
+	}
+	if pumpErr == nil {
+		pumpErr = readErr
+	}
+	if pumpErr != nil {
+		pumpErr = fmt.Errorf("live FFmpeg decoder failed: %w", pumpErr)
+	}
+	if pumpErr == nil {
+		remaining, err := p.chunker.Finalize()
+		if err != nil {
+			pumpErr = err
+		} else {
+			for _, chunk := range remaining {
+				if err := writeChunkReady(chunk); err != nil {
+					pumpErr = err
+					break
+				}
+			}
+		}
+	}
+	if pumpErr != nil && waitErr != nil {
+		pumpErr = fmt.Errorf("%w (ffmpeg: %v)", pumpErr, waitErr.Error())
+	}
+	p.pumpDone <- pumpErr
+}
+
+func (p *livePCMProcessor) closeAndWait() error {
+	return <-p.pumpDone
+}
+
+func writeChunkReady(chunk services.AudioChunk) error {
+	data, err := json.Marshal(chunk)
+	if err != nil {
+		return err
+	}
+	tmp := chunk.FilePath + ".ready.json.tmp"
+	if err := os.WriteFile(tmp, data, 0644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, chunk.FilePath+".ready.json"); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func toWav(ctx context.Context, webm, wav string) error {
@@ -1090,7 +1282,26 @@ func run(stop context.Context, pf *platform, cfg *RecorderConfig) error {
 	if err != nil {
 		return fmt.Errorf("creating WebM file: %w", err)
 	}
-	cw := &chunkWriter{f: f}
+	cw := newChunkWriter(f)
+	liveClosed := false
+	defer func() {
+		if !liveClosed {
+			// Early exits during browser setup or meeting admission must also
+			// release the live FFmpeg process and its archive reader.
+			_ = cw.closeAndWait()
+			_ = f.Close()
+		}
+	}()
+	if cfg.ChunkDir != "" && cfg.MeetingID != "" {
+		live, err := startLivePCMProcessor(cw, cfg.MeetingID, cfg.ChunkDir, cfg.ChunkDuration)
+		if err != nil {
+			log.Printf("live chunk transcription unavailable; complete recording will still be saved: %v", err)
+			_ = os.WriteFile(filepath.Join(cfg.ChunkDir, "live_failed"), []byte(err.Error()), 0644)
+		} else {
+			cw.live = live
+			log.Printf("live audio chunking enabled: every %s", cfg.ChunkDuration)
+		}
+	}
 	var received atomic.Int64
 
 	// Receive audio chunks sent from the page via the runtime binding
@@ -1248,9 +1459,17 @@ loop:
 		log.Printf("left call: %v", pf.leave(pg))
 	}
 	time.Sleep(500 * time.Millisecond)
+	liveErr := cw.closeAndWait()
+	liveClosed = true
 	cw.mu.Lock()
 	_ = f.Close()
 	cw.mu.Unlock()
+	if liveErr != nil {
+		log.Printf("live chunk processing failed; preserving full recording: %v", liveErr)
+		if cfg.ChunkDir != "" {
+			_ = os.WriteFile(filepath.Join(cfg.ChunkDir, "live_failed"), []byte(liveErr.Error()), 0644)
+		}
+	}
 
 	if received.Load() == 0 {
 		// Don't remove the WebM - it may be useful for debugging
@@ -1334,7 +1553,16 @@ Environment variables (lower precedence than flags):
 		Headless:    resolveBool(*headless, "MEETBOT_HEADLESS", false),
 		BrowserPath: resolveString(*browserPath, "MEETBOT_BROWSER_PATH", ""),
 		ProfileDir:  resolveString(*profileDir, "MEETBOT_BROWSER_PROFILE_DIR", ""),
+		MeetingID:   os.Getenv("MEETBOT_MEETING_ID"),
+		ChunkDir:    os.Getenv("MEETBOT_CHUNK_DIR"),
 	}
+	chunkSeconds := 300
+	if raw := os.Getenv("MEETBOT_CHUNK_DURATION_SECONDS"); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed >= 30 && parsed <= 3600 {
+			chunkSeconds = parsed
+		}
+	}
+	cfg.ChunkDuration = time.Duration(chunkSeconds) * time.Second
 	if len(args) > 1 {
 		cfg.BotName = strings.TrimSpace(args[1])
 	}

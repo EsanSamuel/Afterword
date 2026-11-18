@@ -73,29 +73,31 @@ flowchart LR
    validated link, bot name, output path, and time limit. The recorder detects
    the platform from the URL and attaches to that browser using Chrome DevTools
    Protocol through `chromedp`.
-5. The handler standardizes the captured audio through `AudioService` and
-   FFmpeg. The normalized audio is mono, 16 kHz WAV stored at
-   `audio/<uuid>.wav`. The temporary capture WAV and WebM are removed when the
-   request finishes.
-6. The handler creates a meeting row scoped to the user's organization and
-   enqueues a `meeting:process` Asynq job. It returns `202 Accepted` with the
-   meeting ID and job ID after capture and enqueueing finish.
-7. The existing worker transcribes the WAV, runs speaker diarization, stores
-   transcript segments, extracts decisions and action items, creates the final
-   summary, and updates the meeting processing status. The frontend checks
-   progress and refreshes the meeting when processing completes.
+5. The bot writes capture audio while the meeting is in progress. The handler
+   normalizes the audio to mono, 16 kHz WAV and writes each completed chunk
+   under `audio/live_chunks/<meeting-id>/` with a `.ready.json` manifest.
+6. A watcher enqueues each ready chunk as a `meeting:audio-chunk` Asynq task on
+   the high-priority `live` queue. Whisper runs during the meeting; successful
+   chunks receive `.transcript.json` and `.done` files and transcript segments
+   are persisted incrementally.
+7. When capture ends, the handler writes `finalize.json` and queues
+   `meeting:finalize-incremental-audio`. The worker waits for all chunk `.done`
+   markers, combines transcripts, runs diarization, and creates the meeting
+   analysis. The endpoint returns `202 Accepted` after capture and queueing;
+   the frontend checks progress until finalization completes.
 
-The HTTP request remains open for the duration of the capture, which ends when
-the call ends, the bot is removed, the time limit is reached, or the request is
-cancelled. The asynchronous processing phase begins only after capture succeeds.
+The HTTP request remains open for the duration of capture, which ends when the
+call ends, the bot is removed, the time limit is reached, or the request is
+cancelled. Chunk transcription runs concurrently with capture; final speaker
+assignment and meeting analysis begin after capture and all chunks finish.
 
 ## Recorder internals
 
 `meetbot/cmd/record` installs an initialization script into each new page before
 the meeting client loads. That script wraps `RTCPeerConnection`, collects incoming audio
 tracks, mixes them through the Web Audio API, and records the mixed stream with
-`MediaRecorder`. Audio chunks are transferred to the Go process through a
-Chrome runtime binding and written to a temporary WebM file.
+`MediaRecorder`. Audio is passed to the Go process, converted into WAV chunks,
+and made available to the Asynq watcher as each chunk is finalized.
 
 The recorder then:
 
@@ -107,8 +109,9 @@ The recorder then:
 5. Starts recording after confirming the bot is in the meeting and attempts to
    post a notice in chat that the meeting is being recorded and transcribed.
 6. Stops on meeting exit/removal, the `-max` recording cap, or an interrupt
-   signal. It flushes the final audio chunks and leaves the call.
-7. Converts WebM to mono 16 kHz WAV using the `ffmpeg` executable on `PATH`.
+   signal. It flushes the final audio chunk and leaves the call.
+7. Converts captured audio to mono 16 kHz WAV using the `ffmpeg` executable on
+   `PATH`; ready chunks are queued as they are written.
 
 Screenshots and diagnostics are written to the recorder's `debug/` directory.
 The chat notice is best-effort because meeting platform UI selectors may change.
@@ -129,6 +132,9 @@ and processing-job enqueueing.
 | `MEETBOT_ATTACH_URL` | `http://127.0.0.1:9222` | DevTools endpoint passed to the recorder |
 | `MEETBOT_EXECUTABLE` | `go` | Executable used instead of `go run` for the recorder |
 | `WHISPER_MODEL_PATH` | Empty | Model path included in the queued processing job |
+| `AUDIO_CHUNK_DURATION_SECONDS` | `300` | Live chunk duration in seconds (accepted range 30–3600) |
+| `REDIS_HOST` | `localhost` | Redis host used by the Asynq worker |
+| `REDIS_PORT` | `6379` | Redis port used by the Asynq worker |
 
 The services locate Chrome or Edge by checking standard Windows install
 locations, then start the browser with `--remote-debugging-port=9222`, a fresh
@@ -154,8 +160,16 @@ startup fails, the recorder exits unsuccessfully, no WAV is produced, audio
 normalization fails, the meeting cannot be saved, or the processing job cannot
 be queued. On enqueue failure, it marks the created meeting `FAILED`.
 
+Redis is required before the backend starts. Startup pings Redis and exits with
+an explicit error if the connection fails. The worker uses two concurrent
+slots: live chunks use a high-priority queue and older recovery tasks use a
+lower-priority queue. Queue priority cannot interrupt active inference or
+prevent CPU contention with an already-running diarization task. On restart,
+unfinished `.ready.json` manifests under `audio/live_chunks` are re-enqueued;
+see the queue reset instructions in the main `README.md` before clearing Redis.
+
 Capture failures are returned to the caller; successful requests return a
-`QUEUED` meeting response once the capture is complete. The job's progress can
+`PROCESSING` response once capture and queueing complete. The job's progress can
 then be read from the existing meeting progress endpoint.
 
 ## Direct CLI use

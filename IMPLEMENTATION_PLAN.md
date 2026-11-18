@@ -11,14 +11,17 @@
 ## 1. Executive Summary & Baseline Architecture
 
 ### 1.1. Context & Recent Milestones
-The platform has established a reliable, asynchronous pipeline foundation:
-- **Asynchronous Execution:** Redis and `hibiken/asynq` decouple media upload from heavy AI inference, eliminating HTTP 504 gateway timeouts.
-- **Resilient Pipeline:** Vector embedding generation is decoupled from transcript chunking, Ollama HTTP client timeouts are strictly enforced with 180s chunk durations, and worker panic/cancellation recovery prevents stuck job states.
-- **Containerization:** `docker-compose.yml` unifies PostgreSQL (`pgvector`), Redis, and the Go backend.
+The current implementation supports Meet, Teams, and Zoom bot capture and a
+Redis/Asynq background pipeline. Recordings are split into WAV chunks, live
+chunks receive higher queue priority than older recovery work, and finalization
+runs diarization and meeting analysis after transcription. This document's
+architecture diagrams describe the broader target design and are not a
+deployment guide for current queue behavior; see `README.md` and
+`architecture.md` for current operations.
 
 ### 1.2. The Next Core Challenges
-1. **Manual Screen Capture vs. Autonomous Bot:** The application currently requires a human user to start recording, select a browser tab via `getDisplayMedia`, and remember to enable "Share audio". If the user mutes their tab, changes tabs, or disconnects, the recording breaks.
-2. **Anonymous Speakers (`Speaker 00`, `Speaker 1`):** Capture receives a **single composite mono/stereo audio mix**. Acoustic clustering (Pyannote) groups similar vocal tracts together, but cannot map clusters to real human names without platform signals or voiceprints.
+1. **Platform Speaker Identity:** Capture receives a composite audio mix. Acoustic clustering (Pyannote) groups speaker turns but cannot map every anonymous label to a real participant without reliable platform signals or voiceprints.
+2. **Queue Isolation and Recovery Operations:** The current worker uses two slots. Queue priority does not preempt active Whisper or diarization work; the target design should isolate live transcription capacity from long-running recovery and finalization work.
 
 ---
 

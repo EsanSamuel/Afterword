@@ -177,14 +177,16 @@ type TranscriptChunk struct {
 }
 
 type TranscriptSegment struct {
-	ID        pgtype.UUID        `json:"id"`
-	MeetingID pgtype.UUID        `json:"meeting_id"`
-	StartTime float64            `json:"start_time"`
-	EndTime   float64            `json:"end_time"`
-	SpeakerID string             `json:"speaker_id"`
-	Speaker   pgtype.Text        `json:"speaker"`
-	Text      string             `json:"text"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	ID                pgtype.UUID        `json:"id"`
+	MeetingID         pgtype.UUID        `json:"meeting_id"`
+	StartTime         float64            `json:"start_time"`
+	EndTime           float64            `json:"end_time"`
+	SpeakerID         string             `json:"speaker_id"`
+	Speaker           pgtype.Text        `json:"speaker"`
+	Text              string             `json:"text"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	ChunkIndex        int32              `json:"chunk_index"`
+	ChunkSegmentIndex int32              `json:"chunk_segment_index"`
 }
 
 type User struct {

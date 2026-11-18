@@ -4,9 +4,9 @@
 
 AI Note Taker is a local-first meeting intelligence application. It accepts audio or video recordings, extracts audio to a standard WAV format, generates speech-to-text transcripts with speaker diarization, extracts action items and decisions, generates structured meeting summaries, and stores chunked transcript embeddings for semantic retrieval.
 
-The system consists of three main runtime components:
-1. **Frontend Desktop Application:** A desktop shell built with Wails v2 hosting a single-page React frontend. It handles user authentication, audio/screen recording via browser APIs, meeting playback, transcript browsing, speaker renaming, and task completion.
-2. **Go Backend Server:** A Gin-based HTTP service running on port `8080`. It handles REST API requests, coordinates file storage, orchestrates external inference tools, manages authentication and multi-tenancy, and communicates with PostgreSQL.
+The system consists of four main runtime components:
+1. **Frontend Desktop Application:** A desktop shell built with Wails v2 hosting a single-page React frontend. It handles user authentication, recording uploads and bot-based Meet/Teams/Zoom capture, meeting playback, transcript browsing, speaker renaming, and task completion.
+2. **Go Backend and Asynq Workers:** A Gin-based HTTP service on port `8080` and two-slot Asynq worker connected to Redis. The worker prioritizes live chunks over older recovery work.
 3. **Inference Engines and External Processes:** A set of local CLI tools and long-running daemons combined with cloud AI APIs:
    - `ffmpeg.exe` for audio transcoding.
    - `whisper-cli.exe` (from `whisper.cpp`) for local speech-to-text.
@@ -14,6 +14,7 @@ The system consists of three main runtime components:
    - `llama-server.exe` (from `llama.cpp`) running as two local HTTP daemons: an embedding server on port `8082` and a chat server on port `8083`.
    - Google Gemini API (`gemini-3.5-flash`) for transcript chunk analysis and global meeting synthesis.
    - PostgreSQL 15+ with the `pgvector` extension for relational data and 384-dimensional vector embeddings.
+4. **Redis Job Broker:** Stores Asynq state for the `live` and `default` queues. Redis must be reachable before the backend starts.
 
 ---
 
@@ -29,8 +30,11 @@ graph TB
         Gin["Gin Engine / Middleware (Auth, Roles, CORS)"]
         Handlers["HTTP Handlers (Auth, Meeting, Recording, Transcript)"]
         Services["Domain & Processing Services"]
+        Worker["Asynq Workers (Concurrency 2)"]
         Repos["Repository Layer (SQLC Generated)"]
     end
+
+    Redis[("Redis / Asynq Queues: live, default")]
 
     subgraph Subprocesses ["Local Subprocesses & Daemons"]
         FFmpeg["ffmpeg.exe (Subprocess)"]
@@ -54,12 +58,15 @@ graph TB
     ReactApp -->|HTTP / Session Cookie| Gin
     Gin --> Handlers
     Handlers --> Services
+    Handlers -->|Enqueue audio chunk/finalizer| Redis
+    Redis -->|Prioritized tasks| Worker
+    Worker --> Services
     Services --> Repos
     Repos -->|pgxpool / SQL| PG
 
     Services -->|Exec on upload| FFmpeg
-    Services -->|Exec on WAV| Whisper
-    Services -->|Exec with HF_TOKEN| Pyannote
+    Worker -->|Exec per WAV chunk| Whisper
+    Worker -->|Exec with HF_TOKEN| Pyannote
     Pyannote -.->|Download model| HF
     Services -->|HTTP POST /embedding| LlamaEmbed
     Services -.->|HTTP POST /v1/chat (Unused)| LlamaChat
@@ -165,7 +172,7 @@ PostgreSQL Database (`internal/db/postgres.go` via pgxpool)
 3. **Services (`internal/services/`, `internal/services/db/`, `internal/llama/`):**
    - `FileService`: Validates upload size against `MAX_RECORDING_BYTES` and saves files to `recordings/`.
    - `AudioService`: Invokes FFmpeg to transcode media to 16kHz mono WAV in `audio/`.
-   - `TranscribeService`: Executes `whisper-cli.exe`, parses output, merges token offsets with Pyannote speaker intervals via time-overlap calculation, chunks transcripts into 15-second windows, generates embeddings through `llama.LlamaService`, and sends chunk prompts to Google Gemini.
+   - `TranscribeService`: Resolves `whisper-cli` and GGML models, transcribes audio chunks (with Python fallback when CLI/model resolution fails), merges timestamps with Pyannote speaker intervals, generates transcript embeddings, and sends analysis prompts to the configured LLM.
    - `AuthService`, `MeetingService`, `TranscriptService`: Encapsulate database transactions and business rules.
    - `LlamaService`: Starts and communicates with local `llama-server.exe` background daemons.
 
@@ -386,72 +393,47 @@ erDiagram
 
 ## 8. Meeting Processing Pipeline
 
-The end-to-end processing pipeline runs synchronously when a file is posted to `POST /api/v1/recordings`:
+Recording uploads and browser-captured meetings use a persistent Redis/Asynq
+queue for transcription work. Redis must be reachable before the backend starts.
 
-```text
-Upload (multipart/form-data)
-     │
-     ▼
-1. ReceiveRecording (`internal/services/file_service.go`)
-   - Checks size <= MAX_RECORDING_BYTES (default 100MB)
-   - Writes raw file to recordings/<uuid>.<ext>
-     │
-     ▼
-2. ExtractAudio (`internal/services/audio_service.go`)
-   - Runs ffmpeg -i <raw_file> -vn -acodec pcm_s16le -ar 16000 -ac 1 audio/<uuid>.wav
-   - Inspects WAV header to calculate duration
-   - Deletes original uploaded file from recordings/
-     │
-     ▼
-3. Create Meeting Record (`internal/services/db/meeting_service.go`)
-   - Inserts row into meetings with organization_id, audio_path, duration
-     │
-     ▼
-4. Transcribe WAV (`internal/services/transcribe_service.go`)
-   - Executes whisper/whisper.cpp/build/bin/Release/whisper-cli.exe
-     -m whisper/whisper.cpp/ggml-tiny.en.bin -f audio/<uuid>.wav -oj
-   - Reads output JSON from audio/<uuid>.wav.json
-   - Profiles execution metrics (CPU %, RSS memory, RTF) via inference.CollectWhisperMetrics
-     │
-     ▼
-5. Run Diarization (`internal/diarization/diarize.py`)
-   - Runs python python/diarize.py audio/<uuid>.wav <HF_TOKEN>
-   - Pyannote outputs JSON array of speaker intervals: [{start, end, speaker}]
-     │
-     ▼
-6. Merge Transcription with Diarization (`MergeTranscriptionWithDiarization`)
-   - Computes overlap between Whisper millisecond offsets and Pyannote intervals
-   - Assigns dominant speaker ID (e.g. SPEAKER_00) to each segment
-   - Writes cache to transcripts/<uuid>_transcript.json
-   - Inserts all segments into transcript_segments table
-     │
-     ▼
-7. Chunking & Embedding (`ChunkTranscript`)
-   - Groups segments into windows up to 15 seconds
-   - Formats chunk string: "[start - end] Speaker: Text"
-   - Calls llama.GenerateEmbedding(chunkString) via HTTP :8082/embedding
-   - Inserts chunk and 384-dimension vector into transcript_chunk table
-     │
-     ▼
-8. Chunk Summarization (`SummarizeTranscripts`)
-   - Fires concurrent goroutines for each chunk calling Google Gemini (gemini-3.5-flash)
-   - Gemini returns JSON: {summary, decisions: [{text, timestamp}], action_items: [{task, assignee, timestamp}]}
-   - Collects results via a Go channel
-   - Writes cache to summaries/<uuid>_meeting_analysis.json
-   - Inserts decisions into meeting_decisions table
-   - Inserts action items into meeting_action_items table
-     │
-     ▼
-9. Global Synthesis (`SummaryAllSummaryChunks`)
-   - Concatenates chunk summaries
-   - Calls Google Gemini with a synthesis prompt requesting structured sections:
-     OVERVIEW, DETAILED DISCUSSION, KEY DECISIONS, ACTION ITEMS, IMPORTANT POINTS, OPEN QUESTIONS, FINAL OUTCOME
-   - Updates meetings.summary column in PostgreSQL
-     │
-     ▼
-10. Return Response
-    - HTTP 201 Created with meeting ID, Whisper transcript, diarization segments, and metrics
-```
+### Uploaded recordings
+
+1. `RecordingHandler` receives the upload and `AudioService` uses FFmpeg to
+   create a normalized mono, 16 kHz WAV under `audio/`.
+2. The handler creates the meeting row, splits the WAV into five-minute chunks
+   by default, and writes a `.ready.json` manifest for each chunk.
+3. Each `meeting:audio-chunk` task is queued on the high-priority `live` queue.
+   The request returns `202 Accepted` with the meeting and finalization job IDs.
+4. An Asynq worker runs Whisper on each chunk, shifts segment timestamps to
+   recording-relative time, persists transcript segments, and writes a
+   `.transcript.json` file and `.done` marker beside the chunk WAV.
+5. The `meeting:finalize-incremental-audio` task combines the saved chunk
+   transcripts, runs diarization, assigns speakers, then generates embeddings,
+   decisions, action items, and the meeting summary.
+
+### Live Meet, Teams, and Zoom recordings
+
+The recorder writes WAV chunks during capture. `watchLiveAudioChunks` polls
+their ready manifests and enqueues each chunk without waiting for the call to
+end. Once recording stops, the handler queues the same finalization stage.
+`AUDIO_CHUNK_DURATION_SECONDS` controls chunk length (30–3600 seconds; default
+300 seconds).
+
+### Queue priority and recovery
+
+The worker has two concurrent slots. New chunks and finalizers use the `live`
+queue (weight 10); older recovery work uses `default` (weight 1). At startup,
+the backend scans `audio/live_chunks` and re-enqueues manifests without a
+`.done` marker and finalizers without a `finalized` marker. Recovery files
+modified within 24 hours use `live`; older recovery tasks use `default`.
+Priority chooses the next task when a worker slot becomes free; it does not
+preempt an active Whisper or Python diarization process, and CPU-heavy work can
+still contend for machine resources.
+
+To discard pending jobs, stop the backend and its app-owned inference child
+processes, clear only the app's Asynq Redis keys, and move the pending
+`audio/live_chunks` directory outside the recovery scan. The reset procedure
+in `README.md` preserves those files in a timestamped archive.
 
 ---
 
@@ -459,7 +441,7 @@ Upload (multipart/form-data)
 
 | Component | Technology | Execution | Invocation / Boundary | Description |
 |---|---|---|---|---|
-| **Speech-to-Text** | `whisper.cpp` (GGML `tiny.en`) | Local binary | `os/exec` command executing `whisper-cli.exe` with `-oj` (JSON output) flag | Transcribes 16kHz WAV audio to text with millisecond token timestamps. |
+| **Speech-to-Text** | `whisper.cpp` (configured GGML model; base is the default) | Local binary, with Python fallback | `os/exec` command executing `whisper-cli` with JSON output and timestamp options | Transcribes 16kHz WAV chunks to timestamped text. |
 | **Speaker Diarization** | `pyannote.audio` 3.1 | Local script | `os/exec` command running `python/diarize.py` passing audio path and `HF_TOKEN` | Identifies speaker turns and prints JSON segments to standard output. |
 | **Embedding Model** | `bge-small-en-v1.5-q4_k_m.gguf` | Local daemon | HTTP POST to `http://localhost:8082/embedding` | Produces 384-dimensional float vector embeddings for transcript chunks and search queries. |
 | **Local LLM Server** | `qwen2.5-1.5b-instruct-q4_k_m.gguf` | Local daemon | HTTP POST to `http://localhost:8083/v1/chat/completions` | Managed daemon in `llama/llama_ai.go`. `SummarizeText` method exists, but chunk summarization calls `config.Ai()` instead. |
@@ -492,7 +474,8 @@ All endpoints are registered in `internal/router/router.go`.
   - `PATCH /api/v1/auth/users/:id/role`: Update user role (`owner`, `admin`, `member`, `viewer`).
 
 ### 3. Recordings (`/api/v1/recordings/*`)
-- `POST /api/v1/recordings`: Upload a recording file. Executes complete transcription, diarization, chunking, embedding, and summarization pipeline synchronously.
+- `POST /api/v1/recordings`: Upload a recording, split its normalized WAV into chunks, and queue transcription and finalization jobs through Asynq. Returns `202 Accepted` while processing continues.
+- `POST /api/v1/recordings/meet`, `/teams`, `/zoom`: Capture a meeting through the browser bot, enqueue chunks as they are written, then queue finalization when capture ends.
 - `POST /api/v1/recordings/:id/generate-ai-results`: Reads cached transcript from `transcripts/<id>_transcript.json`, regenerates chunks, embeddings, decisions, action items, and final summary for an existing meeting.
 
 ### 4. Meetings (`/api/v1/meetings/*` and `/api/v1/*`)
@@ -530,9 +513,24 @@ All endpoints are registered in `internal/router/router.go`.
 
 ## 11. Background Processing and Concurrency
 
-### Synchronous Execution
-- The recording upload endpoint (`POST /api/v1/recordings`) runs synchronously within the HTTP request lifecycle. The client connection remains open while FFmpeg, Whisper, Pyannote, and Gemini execute sequentially.
-- If an intermediate step fails (e.g. Pyannote failure or Whisper exit error), the handler logs the error, terminates early, and returns an HTTP error (`422 Unprocessable Entity`, `502 Bad Gateway`, or `500 Internal Server Error`).
+### Asynq workers
+
+- `cmd/main.go` connects to Redis using `REDIS_HOST`, `REDIS_PORT`, and
+  `REDIS_PASSWORD`. Startup pings Redis with a five-second timeout. If Redis or
+  recovery enqueueing fails, the backend prints an error and exits before
+  serving HTTP.
+- The Asynq server has two concurrent slots. The `live` queue has weight 10;
+  the `default` recovery queue has weight 1. Weight affects the next task
+  selection but does not preempt active work.
+- Uploaded recordings and live Meet/Teams/Zoom capture create `.ready.json`
+  manifests for WAV chunks and enqueue `meeting:audio-chunk` tasks. Workers
+  save `.transcript.json` and `.done` files. Finalization combines transcripts,
+  runs diarization synchronously, and creates the analysis outputs.
+- At startup, manifests in `audio/live_chunks` without `.done` are recovered.
+  Recent manifests (24 hours or newer) use `live`; older manifests use
+  `default`. `finalize.json` files without a `finalized` marker also recover.
+  Redis alone is not the source of truth: manifests can refill a cleared queue.
+  See `README.md` for a reset procedure that preserves chunks in an archive.
 
 ### In-Process Goroutine Concurrency
 - Concurrency is used in `transcribeService.SummarizeTranscripts`:
@@ -554,9 +552,6 @@ All endpoints are registered in `internal/router/router.go`.
 ### Long-Running Background Processes
 - `cmd/main.go` starts two daemon processes at boot via `llamaService.StartLlamaAIServer()` and `llamaService.StartEmbeddingServer()`. These use `exec.Command.Start()` without `Wait()`, running as independent background processes on ports `8083` and `8082`.
 
-### Asynchronous Queues
-- There is no persistent queue system (e.g., Redis queues, RabbitMQ, Asynq) in active use.
-
 ---
 
 ## 12. External Processes and Infrastructure
@@ -569,9 +564,10 @@ The Go application invokes and manages the following external binaries:
    - **Requirement:** `ffmpeg.exe` must be in the operating system `PATH`.
 2. **Whisper CLI (`whisper-cli.exe`):**
    - **Invocation:** Called via `os/exec.Command` in `TranscribeService.TranscribeWAV`.
-   - **Binary Path:** `whisper/whisper.cpp/build/bin/Release/whisper-cli.exe`.
-   - **Model Path:** `whisper/whisper.cpp/ggml-tiny.en.bin`.
-   - **Arguments:** `-m <model> -f <audioPath> -oj`.
+   - **Binary Resolution:** `WHISPER_CLI_PATH`, repository `build/bin` candidates, then `PATH`.
+   - **Model Resolution:** `WHISPER_MODEL_PATH`, configured candidates, and fallback model candidates.
+   - **Arguments:** `-m <model> -f <audioPath> -oj -l <language> -t <threads> -bs 1 -bo 1`.
+   - **Fallback:** `python/transcribe.py` runs only when the CLI or selected GGML model is unavailable; the backend logs the chosen route.
    - **Metrics:** PID is captured and passed to `inference.CollectWhisperMetrics` to sample CPU usage and memory RSS via `gopsutil`.
 3. **Pyannote Diarization Script (`python/diarize.py`):**
    - **Invocation:** Called via `os/exec.Command("py", "python/diarize.py", audioPath, hf_token)`.
@@ -610,19 +606,22 @@ Configuration is loaded from environment variables (and optional `.env` file via
 | `DB_NAME` | `postgres` | `internal/config/config.go` | PostgreSQL database name |
 | `DB_SSL_MODE`| `disable` | `internal/config/config.go` | PostgreSQL SSL connection mode |
 | `RECORDINGS_DIR` | `./recordings` | `cmd/main.go` | Temporary storage directory for incoming raw uploads |
-| `MAX_RECORDING_BYTES` | `104857600` (100MB) | `cmd/main.go` | Maximum allowed recording upload size in bytes |
+| `MAX_RECORDING_BYTES` | `524288000` (500MB) | `cmd/main.go` | Maximum allowed recording upload size in bytes |
+| `REDIS_HOST` | `localhost` | `internal/jobs/jobs.go` | Redis host for the Asynq client and worker |
+| `REDIS_PORT` | `6379` | `internal/jobs/jobs.go` | Redis port for the Asynq client and worker |
+| `REDIS_PASSWORD` | *Empty* | `internal/jobs/jobs.go` | Redis password, if configured |
+| `AUDIO_CHUNK_DURATION_SECONDS` | `300` | `internal/handlers/recording_handler.go` | Chunk duration, accepted range 30–3600 seconds |
+| `WHISPER_CLI_PATH` | Auto-detected | `internal/services/transcribe_service.go` | Optional explicit path to the Whisper CLI |
+| `WHISPER_MODEL_PATH` | Auto-detected | `internal/services/transcribe_service.go` | Optional GGML model path |
 | `HF_TOKEN` | *None* | `internal/diarization/diarize.go` | Hugging Face token required to download Pyannote weights |
 | `GEMINI_API_KEY` | *None* | `internal/config/ai_config.go` | Google Gemini API key for chunk and meeting summarization |
 | `SENSORY_API_KEY`| *None* | `internal/config/sensory.go` | Sensory logging API key (falls back to NoOp if omitted) |
 | `ASSEMBLYAI_API_KEY` | *None* | `internal/transcription/transcribe.go` | AssemblyAI SDK key (used in alternative transcription function) |
-| `REDIS_HOST` | `localhost` | `internal/config/config.go` | Defined in config struct; not used in code |
-| `REDIS_PORT` | `6379` | `internal/config/config.go` | Defined in config struct; not used in code |
-| `REDIS_PASSWORD`| *Empty* | `internal/config/config.go` | Defined in config struct; not used in code |
 
 ### Hardcoded Paths & Ports
 
-- Whisper CLI binary: `whisper/whisper.cpp/build/bin/Release/whisper-cli.exe`
-- Whisper model: `whisper/whisper.cpp/ggml-tiny.en.bin`
+- Whisper CLI binary: auto-detected under `whisper/whisper.cpp/build/bin/` or configured with `WHISPER_CLI_PATH`
+- Whisper model: configured with `WHISPER_MODEL_PATH` or selected from available GGML candidates
 - LLaMA binary: `llama/llama.cpp/build/bin/llama-server.exe`
 - LLaMA chat model: `llama/llama.cpp/models/qwen/qwen2.5-1.5b-instruct-q4_k_m.gguf` (port 8083)
 - LLaMA embedding model: `llama/llama.cpp/models/embedding/bge-small-en-v1.5-q4_k_m.gguf` (port 8082)
@@ -648,10 +647,10 @@ Configuration is loaded from environment variables (and optional `.env` file via
 
 ## 15. Known Limitations
 
-1. **Synchronous Upload Processing:** The entire pipeline (audio extraction, Whisper, Pyannote, chunk embeddings, and Gemini summarization) executes synchronously during `POST /api/v1/recordings`. Large recordings can cause HTTP client timeouts.
-2. **Missing Asynchronous Job Queue:** Redis configuration exists in `config.go`, but Redis is never connected or initialized in `main.go`. There is no persistent job queue or worker system.
-3. **Hardcoded Relative Executable Paths:** Executable paths for `whisper-cli.exe`, `llama-server.exe`, and GGUF models are relative to the working directory. The backend must be started from the project repository root.
-4. **Platform Coupling to Windows:** Hardcoded `.exe` binary paths (`whisper-cli.exe`, `llama-server.exe`) and invocation of the `py` launcher prevent the backend from running on Linux/macOS without code modification.
+1. **Shared Worker Capacity:** Live chunks, recovery tasks, and finalization jobs share two Asynq worker slots. A high-priority task cannot preempt an already-running transcription or diarization process, and CPU-heavy inference can slow other jobs.
+2. **Filesystem-Based Recovery:** Startup scans `audio/live_chunks` and may re-enqueue old manifests after Redis is cleared. Archive pending chunk folders outside that path when performing a full reset.
+3. **Hardcoded Relative Executable Paths:** Some executable and model candidates are relative to the working directory. Start from the repository root or set explicit paths.
+4. **Platform Coupling:** Some binaries use `.exe` paths and subprocess behavior varies by platform.
 5. **Orphaned Local Processes:** `llamaService.StartLlamaAIServer()` and `StartEmbeddingServer()` call `exec.Command.Start()` but do not register process kill hooks on SIGINT/SIGTERM, which can leave orphaned `llama-server.exe` background processes running after the Go server exits.
 6. **Unwired RAG Chat Endpoint:** `transcribeService.ChatWithTranscript` implements vector retrieval and answer generation, but no corresponding HTTP route exists in `router.go`.
 7. **Commented Local LLM Summarizer:** `transcribeService.SummarizeTranscripts` comments out `s.llama.SummarizeText` in favor of `config.Ai()`, requiring a working `GEMINI_API_KEY` for summarization despite running a local chat daemon on port 8083.
@@ -666,6 +665,5 @@ Configuration is loaded from environment variables (and optional `.env` file via
 | **Semantic Q&A API Endpoint** | `Planned` | `ChatWithTranscript` is fully implemented in `internal/services/transcribe_service.go#L565` using `pgvector` distance search and Gemini context generation, but has no route in `internal/router/router.go`. |
 | **Cloud Speech-to-Text Fallback** | `Planned` | `ExtractTextFromAudio` is implemented in `internal/transcription/transcribe.go` using AssemblyAI SDK, but invocation in `recording_handler.go` is commented out. |
 | **Local LLM Chunk Summarization** | `Planned` | `LlamaService.SummarizeText` (calling port 8083) is implemented in `internal/llama/llama_ai.go`, but commented out in `internal/services/transcribe_service.go#L376` in favor of Google Gemini. |
-| **Redis Caching / Queuing** | `Planned` | `RedisConfig` is parsed in `internal/config/config.go`, but no Redis client is initialized in `main.go`. |
 | **Meeting Video Processing** | `Planned` | `video_path` exists as a column in `meetings` (from `000001_meetings.up.sql`), but the recording handler only extracts and persists audio (`audio_path`). |
 | **Viewer Role Access** | `Planned` | `'viewer'` is defined in PostgreSQL enum `user_role` (`000005_auth.up.sql`), but is not handled in any role checks or frontend views. |

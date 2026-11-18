@@ -690,6 +690,98 @@ nav {
     line-height: 1.5
 }
 
+.bot-modal {
+    max-height: calc(100vh - 40px);
+    overflow-y: auto
+}
+
+.bot-live-transcript {
+    margin-top: 14px;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--white)
+}
+
+.bot-live-transcript-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 13px;
+    border-bottom: 1px solid var(--line);
+    color: var(--gray-800);
+    font-size: 11px
+}
+
+.bot-live-transcript-heading span {
+    color: var(--gray-500);
+    font-size: 10px
+}
+
+.bot-live-transcript-list {
+    max-height: 260px;
+    overflow-y: auto
+}
+
+.bot-live-transcript-line {
+    display: grid;
+    grid-template-columns: 38px minmax(0, 1fr);
+    gap: 10px;
+    padding: 11px 13px;
+    border-bottom: 1px solid var(--line)
+}
+
+.bot-live-transcript-line:last-child {
+    border-bottom: 0
+}
+
+.bot-live-transcript-line time {
+    padding-top: 1px;
+    color: var(--teal-mid);
+    font-size: 10px;
+    font-variant-numeric: tabular-nums
+}
+
+.bot-live-transcript-line strong {
+    color: var(--gray-700);
+    font-size: 10px
+}
+
+.bot-live-transcript-line p,
+.bot-live-transcript-empty {
+    margin: 4px 0 0;
+    color: var(--gray-600);
+    font-size: 11px;
+    line-height: 1.5;
+    overflow-wrap: anywhere
+}
+
+.bot-live-transcript-empty {
+    padding: 0 13px 13px
+}
+
+[data-theme=dark] .bot-live-transcript {
+    border-color: #ffffff1a;
+    background: #0f172a
+}
+
+[data-theme=dark] .bot-live-transcript-heading,
+[data-theme=dark] .bot-live-transcript-line {
+    border-color: #ffffff14
+}
+
+[data-theme=dark] .bot-live-transcript-heading,
+[data-theme=dark] .bot-live-transcript-line strong {
+    color: #e2e8f0
+}
+
+[data-theme=dark] .bot-live-transcript-heading span,
+[data-theme=dark] .bot-live-transcript-line p,
+[data-theme=dark] .bot-live-transcript-empty {
+    color: #94a3b8
+}
+
 .record-button.is-recording {
     color: #dc2626;
     border-color: #fecaca
@@ -1533,6 +1625,76 @@ nav {
 .processing small {
     color: var(--gray-400);
     font-size: 10px
+}
+
+.processing.import-processing {
+    z-index: 900;
+    width: min(460px, calc(100vw - 32px));
+    max-height: min(520px, calc(100vh - 48px));
+    align-items: stretch;
+    flex-direction: column;
+    gap: 12px;
+    overflow: hidden
+}
+
+.processing.import-processing div {
+    display: block
+}
+
+.import-processing-heading {
+    display: flex !important;
+    align-items: center;
+    gap: 12px
+}
+
+.import-processing-heading > div {
+    display: grid !important;
+    gap: 4px
+}
+
+.import-live-transcript {
+    display: block !important;
+    overflow-y: auto;
+    max-height: 340px;
+    border: 1px solid #ffffff24;
+    border-radius: 9px;
+    background: #0b1220
+}
+
+.import-live-line {
+    display: grid !important;
+    grid-template-columns: 38px minmax(0, 1fr);
+    gap: 10px;
+    padding: 10px 11px;
+    border-bottom: 1px solid #ffffff14
+}
+
+.import-live-line:last-child {
+    border-bottom: 0
+}
+
+.import-live-line time {
+    color: #69d1de;
+    font-size: 10px;
+    font-variant-numeric: tabular-nums
+}
+
+.import-live-line strong {
+    color: #e2e8f0;
+    font-size: 10px
+}
+
+.import-live-line p,
+.import-live-empty {
+    margin: 4px 0 0;
+    color: #b4c0cf;
+    font-size: 11px;
+    line-height: 1.5;
+    overflow-wrap: anywhere
+}
+
+.import-live-empty {
+    padding: 0 11px 11px
 }
 
 .spinner {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -67,6 +68,14 @@ func (s *TeamsBotService) FindTeamsBotRepoRoot() (string, error) {
 }
 
 func (s *TeamsBotService) RunTeamsBot(ctx context.Context, repoRoot, outputPath, teamsURL, botName string, maxMinutes int) error {
+	return s.runTeamsBot(ctx, repoRoot, outputPath, teamsURL, botName, maxMinutes, "", "", 0)
+}
+
+func (s *TeamsBotService) RunTeamsBotWithChunks(ctx context.Context, repoRoot, outputPath, teamsURL, botName string, maxMinutes int, meetingID, chunkDir string, chunkDurationSeconds int) error {
+	return s.runTeamsBot(ctx, repoRoot, outputPath, teamsURL, botName, maxMinutes, meetingID, chunkDir, chunkDurationSeconds)
+}
+
+func (s *TeamsBotService) runTeamsBot(ctx context.Context, repoRoot, outputPath, teamsURL, botName string, maxMinutes int, meetingID, chunkDir string, chunkDurationSeconds int) error {
 	attachURL := os.Getenv("MEETBOT_ATTACH_URL")
 	if attachURL == "" {
 		attachURL = DefaultMeetBotAttachURL
@@ -139,6 +148,13 @@ func (s *TeamsBotService) RunTeamsBot(ctx context.Context, repoRoot, outputPath,
 
 	cmd := exec.CommandContext(ctx, command, args...)
 	cmd.Dir = repoRoot
+	if chunkDir != "" {
+		cmd.Env = append(os.Environ(),
+			"MEETBOT_MEETING_ID="+meetingID,
+			"MEETBOT_CHUNK_DIR="+chunkDir,
+			"MEETBOT_CHUNK_DURATION_SECONDS="+strconv.Itoa(chunkDurationSeconds),
+		)
+	}
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {

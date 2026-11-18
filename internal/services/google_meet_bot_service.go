@@ -83,6 +83,14 @@ func (s *GoogleMeetBotService) FindMeetBotRepoRoot() (string, error) {
 }
 
 func (s *GoogleMeetBotService) RunMeetBot(ctx context.Context, repoRoot, outputPath, meetURL, botName string, maxMinutes int) error {
+	return s.runMeetBot(ctx, repoRoot, outputPath, meetURL, botName, maxMinutes, "", "", 0)
+}
+
+func (s *GoogleMeetBotService) RunMeetBotWithChunks(ctx context.Context, repoRoot, outputPath, meetURL, botName string, maxMinutes int, meetingID, chunkDir string, chunkDurationSeconds int) error {
+	return s.runMeetBot(ctx, repoRoot, outputPath, meetURL, botName, maxMinutes, meetingID, chunkDir, chunkDurationSeconds)
+}
+
+func (s *GoogleMeetBotService) runMeetBot(ctx context.Context, repoRoot, outputPath, meetURL, botName string, maxMinutes int, meetingID, chunkDir string, chunkDurationSeconds int) error {
 	attachURL := os.Getenv("MEETBOT_ATTACH_URL")
 	if attachURL == "" {
 		attachURL = DefaultMeetBotAttachURL
@@ -148,6 +156,13 @@ func (s *GoogleMeetBotService) RunMeetBot(ctx context.Context, repoRoot, outputP
 	}
 	cmd := exec.CommandContext(ctx, command, args...)
 	cmd.Dir = repoRoot
+	if chunkDir != "" {
+		cmd.Env = append(os.Environ(),
+			"MEETBOT_MEETING_ID="+meetingID,
+			"MEETBOT_CHUNK_DIR="+chunkDir,
+			"MEETBOT_CHUNK_DURATION_SECONDS="+strconv.Itoa(chunkDurationSeconds),
+		)
+	}
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {

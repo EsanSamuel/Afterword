@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -108,9 +109,9 @@ func (handler *RecordingHandler) Create(c *gin.Context) {
 		DurationSeconds:    audio.Duration.Seconds(),
 		AudioPath:          audio.Path,
 		OrganizationId:     OrganizationID,
-		ProcessingStatus:   "QUEUED",
-		ProcessingProgress: 0,
-		CurrentStep:        "Queued for processing",
+		ProcessingStatus:   "PROCESSING",
+		ProcessingProgress: 10,
+		CurrentStep:        "Preparing transcript chunks",
 	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("creating meeting: %v", err)})
@@ -138,14 +139,48 @@ func (handler *RecordingHandler) Create(c *gin.Context) {
 		whisperModelPath = fallbackModel
 	}
 
-	taskInfo, err := handler.jobManager.EnqueueMeetingProcess(c.Request.Context(), jobs.MeetingProcessPayload{
-		MeetingID:        meeting.ID,
-		AudioPath:        audio.Path,
-		WhisperModelPath: whisperModelPath,
-	})
+	chunkDir := filepath.Join("audio", "live_chunks", meeting.ID.String())
+	chunks, err := services.SplitWAVFile(audio.Path, meeting.ID.String(), chunkDir, time.Duration(liveAudioChunkDurationSeconds())*time.Second, 0)
 	if err != nil {
-		_, _ = handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "FAILED", 0, "Failed to enqueue task", err.Error())
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("enqueuing processing task: %v", err)})
+		_, _ = handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "FAILED", 0, "Splitting imported audio failed", err.Error())
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": fmt.Sprintf("splitting imported audio: %v", err)})
+		return
+	}
+	for _, chunk := range chunks {
+		manifest, err := json.Marshal(chunk)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("preparing audio chunk metadata: %v", err)})
+			return
+		}
+		if err := writeRecordingAtomicFile(chunk.FilePath+".ready.json", manifest); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("saving audio chunk metadata: %v", err)})
+			return
+		}
+	}
+
+	finalizePayload := jobs.MeetingFinalizeAudioPayload{
+		MeetingID: meeting.ID, AudioPath: audio.Path, WhisperModelPath: whisperModelPath,
+	}
+	finalizeData, err := json.Marshal(finalizePayload)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("preparing meeting finalization: %v", err)})
+		return
+	}
+	if err := writeRecordingAtomicFile(filepath.Join(chunkDir, "finalize.json"), finalizeData); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("saving finalization state: %v", err)})
+		return
+	}
+	for _, chunk := range chunks {
+		if _, err := handler.jobManager.EnqueueAudioChunk(c.Request.Context(), chunk, whisperModelPath); err != nil {
+			_, _ = handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "FAILED", 0, "Failed to enqueue audio chunk", err.Error())
+			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("enqueuing audio chunk %d: %v", chunk.Index, err)})
+			return
+		}
+	}
+	taskInfo, err := handler.jobManager.EnqueueMeetingFinalizeAudio(c.Request.Context(), finalizePayload)
+	if err != nil {
+		_, _ = handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "FAILED", 0, "Failed to enqueue meeting finalization", err.Error())
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("enqueuing meeting finalization: %v", err)})
 		return
 	}
 
@@ -154,12 +189,12 @@ func (handler *RecordingHandler) Create(c *gin.Context) {
 		"meeting_id":          meeting.ID,
 		"filename":            recording.Filename,
 		"size":                recording.Size,
-		"status":              "QUEUED",
-		"processing_status":   "QUEUED",
-		"processing_progress": 0,
-		"current_step":        "Queued for processing",
+		"status":              "PROCESSING",
+		"processing_status":   "PROCESSING",
+		"processing_progress": 10,
+		"current_step":        "Transcribing audio chunks",
 		"job_id":              taskInfo.ID,
-		"message":             "Recording uploaded and queued for processing",
+		"message":             "Recording uploaded; transcript chunks are being processed progressively",
 	})
 }
 
@@ -306,11 +341,23 @@ func (handler *RecordingHandler) RetryTranscriptPersistence(c *gin.Context) {
 	})
 }
 
+func requestedRecordingMeetingID(value string) (uuid.UUID, error) {
+	if strings.TrimSpace(value) == "" {
+		return uuid.New(), nil
+	}
+	id, err := uuid.Parse(value)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("meeting_id must be a valid UUID")
+	}
+	return id, nil
+}
+
 func (handler *RecordingHandler) MeetingBotRecording(c *gin.Context) {
 	var request struct {
 		MeetURL    string `json:"meet_url" binding:"required"`
 		BotName    string `json:"bot_name"`
 		MaxMinutes int    `json:"max_minutes"`
+		MeetingID  string `json:"meeting_id"`
 	}
 	if err := c.ShouldBindJSON(&request); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "meet_url is required"})
@@ -358,24 +405,71 @@ func (handler *RecordingHandler) MeetingBotRecording(c *gin.Context) {
 		return
 	}
 
-	meetingID := uuid.New()
+	meetingID, err := requestedRecordingMeetingID(request.MeetingID)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 	outputPath := filepath.Join(recordingsDir, "meet-"+meetingID.String()+".wav")
+	chunkDir := filepath.Join(repoRoot, "audio", "live_chunks", meetingID.String())
 	defer os.Remove(outputPath)
 	defer os.Remove(outputPath + ".webm")
 	// defer os.Remove(outputPath + ".participants.json")
 
 	startedAt := time.Now()
-	if err := handler.meetBot.RunMeetBot(c.Request.Context(), repoRoot, outputPath, meetURL, request.BotName, request.MaxMinutes); err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("recording Google Meet: %v", err)})
+	meetCode, err := handler.meetBot.MeetCodeFromURL(meetURL)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("reading Meet code: %v", err)})
+		return
+	}
+	title := "Google Meet " + meetCode
+	meeting, err := handler.meetings.CreateMeetingWithStatus(c.Request.Context(), repository.Meeting{
+		ID: meetingID, Title: title, StartedAt: startedAt, EndedAt: startedAt,
+		AudioPath: outputPath, OrganizationId: organizationID,
+		ProcessingStatus: "RECORDING", ProcessingProgress: 0, CurrentStep: "Recording meeting",
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("creating meeting: %v", err)})
+		return
+	}
+	if err := os.MkdirAll(chunkDir, 0o755); err != nil {
+		_, _ = handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "FAILED", 0, "Preparing audio chunks failed", err.Error())
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("creating live chunk directory: %v", err)})
+		return
+	}
+	chunkSeconds := 300
+	if raw := os.Getenv("AUDIO_CHUNK_DURATION_SECONDS"); raw != "" {
+		if parsed, parseErr := strconv.Atoi(raw); parseErr == nil && parsed >= 30 && parsed <= 3600 {
+			chunkSeconds = parsed
+		}
+	}
+	watchCtx, stopWatching := context.WithCancel(context.Background())
+	watchDone := make(chan error, 1)
+	go func() {
+		watchDone <- watchLiveAudioChunks(watchCtx, chunkDir, os.Getenv("WHISPER_MODEL_PATH"), handler.jobManager)
+	}()
+	botErr := handler.meetBot.RunMeetBotWithChunks(c.Request.Context(), repoRoot, outputPath, meetURL, request.BotName, request.MaxMinutes, meetingID.String(), chunkDir, chunkSeconds)
+	stopWatching()
+	watchErr := <-watchDone
+	if botErr != nil {
+		_, _ = handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "FAILED", 0, "Recording Google Meet failed", botErr.Error())
+		c.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("recording Google Meet: %v", botErr)})
+		return
+	}
+	if watchErr != nil {
+		_, _ = handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "FAILED", 0, "Queueing live audio chunks failed", watchErr.Error())
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("queueing live audio chunks: %v", watchErr)})
 		return
 	}
 	if info, err := os.Stat(outputPath); err != nil || info.IsDir() || info.Size() == 0 {
+		_, _ = handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "FAILED", 0, "Recording produced no audio", "Meet bot finished without producing an audio recording")
 		c.JSON(http.StatusBadGateway, gin.H{"error": "Meet bot finished without producing an audio recording"})
 		return
 	}
 
 	audio, err := handler.audio.ExtractAudio(c.Request.Context(), outputPath)
 	if err != nil {
+		_, _ = handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "FAILED", 0, "Processing Meet audio failed", err.Error())
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": fmt.Sprintf("processing Meet audio: %v", err)})
 		return
 	}
@@ -385,54 +479,211 @@ func (handler *RecordingHandler) MeetingBotRecording(c *gin.Context) {
 	}
 
 	endedAt := startedAt.Add(audio.Duration)
-	meetCode, err := handler.meetBot.MeetCodeFromURL(meetURL)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("reading Meet code: %v", err)})
-		return
-	}
-	title := "Google Meet " + meetCode
-	meeting, err := handler.meetings.CreateMeetingWithStatus(c.Request.Context(), repository.Meeting{
-		ID:                 meetingID,
-		Title:              title,
-		StartedAt:          startedAt,
-		EndedAt:            endedAt,
-		DurationSeconds:    audio.Duration.Seconds(),
-		AudioPath:          audio.Path,
-		OrganizationId:     organizationID,
-		ProcessingStatus:   "QUEUED",
-		ProcessingProgress: 0,
-		CurrentStep:        "Queued for processing",
+	meeting, err = handler.meetings.UpdateMeeting(c.Request.Context(), repository.Meeting{
+		ID: meeting.ID, Title: title, StartedAt: startedAt, EndedAt: endedAt,
+		DurationSeconds: audio.Duration.Seconds(), AudioPath: audio.Path,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("creating meeting: %v", err)})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("updating completed meeting: %v", err)})
 		return
 	}
-
-	// Ingest participants from the bot's sidecar JSON
+	if _, err := handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "PROCESSING", 10, "Processing completed audio chunks", ""); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("updating meeting status: %v", err)})
+		return
+	}
+	// Ingest participants from the bot's sidecar JSON.
 	handler.ingestParticipants(c, outputPath, meeting.ID)
-
-	taskInfo, err := handler.jobManager.EnqueueMeetingProcess(c.Request.Context(), jobs.MeetingProcessPayload{
-		MeetingID:        meeting.ID,
-		AudioPath:        audio.Path,
-		WhisperModelPath: os.Getenv("WHISPER_MODEL_PATH"),
-	})
+	readyChunks, err := filepath.Glob(filepath.Join(chunkDir, "*_chunk_*.wav.ready.json"))
 	if err != nil {
-		_, _ = handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "FAILED", 0, "Failed to enqueue task", err.Error())
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("enqueuing processing task: %v", err)})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("checking live audio chunks: %v", err)})
+		return
+	}
+	if len(readyChunks) == 0 {
+		// Preserve the existing full-recording path if live decoding produced no chunks.
+		taskInfo, err := handler.jobManager.EnqueueMeetingProcess(c.Request.Context(), jobs.MeetingProcessPayload{
+			MeetingID: meeting.ID, AudioPath: audio.Path, WhisperModelPath: os.Getenv("WHISPER_MODEL_PATH"),
+		})
+		if err != nil {
+			_, _ = handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "FAILED", 0, "Failed to enqueue whole-recording fallback", err.Error())
+			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("enqueuing whole-recording fallback: %v", err)})
+			return
+		}
+		c.JSON(http.StatusAccepted, gin.H{
+			"meeting_id": meeting.ID, "meet_url": meetURL, "status": "PROCESSING",
+			"processing_status": "PROCESSING", "processing_progress": 10,
+			"current_step": "Transcribing complete recording", "job_id": taskInfo.ID,
+			"duration_seconds": audio.Duration.Seconds(),
+			"message":          "Live chunking was unavailable; the complete recording was queued for processing",
+		})
+		return
+	}
+
+	finalizePayload := jobs.MeetingFinalizeAudioPayload{MeetingID: meeting.ID, AudioPath: audio.Path, WhisperModelPath: os.Getenv("WHISPER_MODEL_PATH")}
+	finalizeData, err := json.Marshal(finalizePayload)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("preparing meeting finalization: %v", err)})
+		return
+	}
+	finalizePath := filepath.Join(chunkDir, "finalize.json")
+	if err := writeRecordingAtomicFile(finalizePath, finalizeData); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("saving finalization state: %v", err)})
+		return
+	}
+	taskInfo, err := handler.jobManager.EnqueueMeetingFinalizeAudio(c.Request.Context(), finalizePayload)
+	if err != nil {
+		_, _ = handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "FAILED", 0, "Failed to enqueue finalization", err.Error())
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("enqueuing finalization: %v", err)})
 		return
 	}
 
 	c.JSON(http.StatusAccepted, gin.H{
-		"meeting_id":          meeting.ID,
-		"meet_url":            meetURL,
-		"status":              "QUEUED",
-		"processing_status":   "QUEUED",
-		"processing_progress": 0,
-		"current_step":        "Queued for processing",
-		"job_id":              taskInfo.ID,
-		"duration_seconds":    audio.Duration.Seconds(),
-		"message":             "Meet recording captured and queued for transcription and summarization",
+		"meeting_id": meeting.ID, "meet_url": meetURL, "status": "PROCESSING",
+		"processing_status": "PROCESSING", "processing_progress": 10,
+		"current_step": "Processing completed audio chunks", "job_id": taskInfo.ID,
+		"duration_seconds": audio.Duration.Seconds(),
+		"message":          "Transcript chunks were processed during the meeting; final speakers and summary are queued",
 	})
+	return
+
+}
+
+func watchLiveAudioChunks(ctx context.Context, chunkDir, modelPath string, manager *jobs.JobManager) error {
+	processReady := func(enqueueCtx context.Context) error {
+		readyFiles, err := filepath.Glob(filepath.Join(chunkDir, "*_chunk_*.wav.ready.json"))
+		if err != nil {
+			return err
+		}
+		for _, readyPath := range readyFiles {
+			data, err := os.ReadFile(readyPath)
+			if err != nil {
+				return err
+			}
+			var chunk services.AudioChunk
+			if err := json.Unmarshal(data, &chunk); err != nil {
+				return fmt.Errorf("reading chunk manifest %s: %w", readyPath, err)
+			}
+			if _, err := manager.EnqueueAudioChunk(enqueueCtx, chunk, modelPath); err != nil {
+				return fmt.Errorf("queueing audio chunk %d: %w", chunk.Index, err)
+			}
+		}
+		return nil
+	}
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		if err := processReady(ctx); err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			flushCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			return processReady(flushCtx)
+		case <-ticker.C:
+		}
+	}
+}
+
+func liveAudioChunkDurationSeconds() int {
+	seconds := 300
+	if raw := os.Getenv("AUDIO_CHUNK_DURATION_SECONDS"); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed >= 30 && parsed <= 3600 {
+			seconds = parsed
+		}
+	}
+	return seconds
+}
+
+func writeRecordingAtomicFile(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func (handler *RecordingHandler) finishLiveBotRecording(c *gin.Context, meeting repository.Meeting, startedAt time.Time, title, outputPath, chunkDir, platformURL, urlKey, platformName string) {
+	audio, err := handler.audio.ExtractAudio(c.Request.Context(), outputPath)
+	if err != nil {
+		_, _ = handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "FAILED", 0, "Processing "+platformName+" audio failed", err.Error())
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": fmt.Sprintf("processing %s audio: %v", platformName, err)})
+		return
+	}
+	if err := os.Remove(outputPath); err != nil && !os.IsNotExist(err) {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("cleaning up %s recording: %v", platformName, err)})
+		return
+	}
+
+	endedAt := startedAt.Add(audio.Duration)
+	meeting, err = handler.meetings.UpdateMeeting(c.Request.Context(), repository.Meeting{
+		ID: meeting.ID, Title: title, StartedAt: startedAt, EndedAt: endedAt,
+		DurationSeconds: audio.Duration.Seconds(), AudioPath: audio.Path,
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("updating completed meeting: %v", err)})
+		return
+	}
+	if _, err := handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "PROCESSING", 10, "Processing completed audio chunks", ""); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("updating meeting status: %v", err)})
+		return
+	}
+	handler.ingestParticipants(c, outputPath, meeting.ID)
+	readyChunks, err := filepath.Glob(filepath.Join(chunkDir, "*_chunk_*.wav.ready.json"))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("checking live audio chunks: %v", err)})
+		return
+	}
+	if len(readyChunks) == 0 {
+		taskInfo, err := handler.jobManager.EnqueueMeetingProcess(c.Request.Context(), jobs.MeetingProcessPayload{
+			MeetingID: meeting.ID, AudioPath: audio.Path, WhisperModelPath: os.Getenv("WHISPER_MODEL_PATH"),
+		})
+		if err != nil {
+			_, _ = handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "FAILED", 0, "Failed to enqueue whole-recording fallback", err.Error())
+			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("enqueuing whole-recording fallback: %v", err)})
+			return
+		}
+		response := gin.H{
+			"meeting_id": meeting.ID, "status": "PROCESSING", "processing_status": "PROCESSING",
+			"processing_progress": 10, "current_step": "Transcribing complete recording", "job_id": taskInfo.ID,
+			"duration_seconds": audio.Duration.Seconds(),
+			"message":          "Live chunking was unavailable; the complete recording was queued for processing",
+		}
+		response[urlKey] = platformURL
+		c.JSON(http.StatusAccepted, response)
+		return
+	}
+
+	payload := jobs.MeetingFinalizeAudioPayload{MeetingID: meeting.ID, AudioPath: audio.Path, WhisperModelPath: os.Getenv("WHISPER_MODEL_PATH")}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("preparing meeting finalization: %v", err)})
+		return
+	}
+	if err := writeRecordingAtomicFile(filepath.Join(chunkDir, "finalize.json"), data); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("saving finalization state: %v", err)})
+		return
+	}
+	taskInfo, err := handler.jobManager.EnqueueMeetingFinalizeAudio(c.Request.Context(), payload)
+	if err != nil {
+		_, _ = handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "FAILED", 0, "Failed to enqueue finalization", err.Error())
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("enqueuing finalization: %v", err)})
+		return
+	}
+	response := gin.H{
+		"meeting_id": meeting.ID, "status": "PROCESSING", "processing_status": "PROCESSING",
+		"processing_progress": 10, "current_step": "Processing completed audio chunks", "job_id": taskInfo.ID,
+		"duration_seconds": audio.Duration.Seconds(),
+		"message":          "Transcript chunks were processed during the meeting; final speakers and summary are queued",
+	}
+	response[urlKey] = platformURL
+	c.JSON(http.StatusAccepted, response)
 }
 
 func (handler *RecordingHandler) TeamsBotRecording(c *gin.Context) {
@@ -440,6 +691,7 @@ func (handler *RecordingHandler) TeamsBotRecording(c *gin.Context) {
 		TeamsURL   string `json:"teams_url" binding:"required"`
 		BotName    string `json:"bot_name"`
 		MaxMinutes int    `json:"max_minutes"`
+		MeetingID  string `json:"meeting_id"`
 	}
 	if err := c.ShouldBindJSON(&request); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "teams_url is required"})
@@ -487,74 +739,58 @@ func (handler *RecordingHandler) TeamsBotRecording(c *gin.Context) {
 		return
 	}
 
-	meetingID := uuid.New()
+	meetingID, err := requestedRecordingMeetingID(request.MeetingID)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 	outputPath := filepath.Join(recordingsDir, "teams-"+meetingID.String()+".wav")
+	chunkDir := filepath.Join(repoRoot, "audio", "live_chunks", meetingID.String())
 	defer os.Remove(outputPath)
 	defer os.Remove(outputPath + ".webm")
 	defer os.Remove(outputPath + ".participants.json")
 
 	startedAt := time.Now()
-	if err := handler.teamsBot.RunTeamsBot(c.Request.Context(), repoRoot, outputPath, teamsURL, request.BotName, request.MaxMinutes); err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("recording Microsoft Teams: %v", err)})
-		return
-	}
-	if info, err := os.Stat(outputPath); err != nil || info.IsDir() || info.Size() == 0 {
-		c.JSON(http.StatusBadGateway, gin.H{"error": "Teams bot finished without producing an audio recording"})
-		return
-	}
-
-	audio, err := handler.audio.ExtractAudio(c.Request.Context(), outputPath)
-	if err != nil {
-		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": fmt.Sprintf("processing Teams audio: %v", err)})
-		return
-	}
-	if err := os.Remove(outputPath); err != nil && !os.IsNotExist(err) {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("cleaning up Teams recording: %v", err)})
-		return
-	}
-
+	title := "Microsoft Teams meeting"
 	meeting, err := handler.meetings.CreateMeetingWithStatus(c.Request.Context(), repository.Meeting{
-		ID:                 meetingID,
-		Title:              "Microsoft Teams meeting",
-		StartedAt:          startedAt,
-		EndedAt:            startedAt.Add(audio.Duration),
-		DurationSeconds:    audio.Duration.Seconds(),
-		AudioPath:          audio.Path,
-		OrganizationId:     organizationID,
-		ProcessingStatus:   "QUEUED",
-		ProcessingProgress: 0,
-		CurrentStep:        "Queued for processing",
+		ID: meetingID, Title: title, StartedAt: startedAt, EndedAt: startedAt,
+		AudioPath: outputPath, OrganizationId: organizationID,
+		ProcessingStatus: "RECORDING", ProcessingProgress: 0, CurrentStep: "Recording meeting",
 	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("creating meeting: %v", err)})
 		return
 	}
-
-	// Ingest participants from the bot's sidecar JSON
-	handler.ingestParticipants(c, outputPath, meeting.ID)
-
-	taskInfo, err := handler.jobManager.EnqueueMeetingProcess(c.Request.Context(), jobs.MeetingProcessPayload{
-		MeetingID:        meeting.ID,
-		AudioPath:        audio.Path,
-		WhisperModelPath: os.Getenv("WHISPER_MODEL_PATH"),
-	})
-	if err != nil {
-		_, _ = handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "FAILED", 0, "Failed to enqueue task", err.Error())
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("enqueuing processing task: %v", err)})
+	if err := os.MkdirAll(chunkDir, 0o755); err != nil {
+		_, _ = handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "FAILED", 0, "Preparing audio chunks failed", err.Error())
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("creating live chunk directory: %v", err)})
 		return
 	}
-
-	c.JSON(http.StatusAccepted, gin.H{
-		"meeting_id":          meeting.ID,
-		"teams_url":           teamsURL,
-		"status":              "QUEUED",
-		"processing_status":   "QUEUED",
-		"processing_progress": 0,
-		"current_step":        "Queued for processing",
-		"job_id":              taskInfo.ID,
-		"duration_seconds":    audio.Duration.Seconds(),
-		"message":             "Teams recording captured and queued for transcription and summarization",
-	})
+	chunkSeconds := liveAudioChunkDurationSeconds()
+	watchCtx, stopWatching := context.WithCancel(context.Background())
+	watchDone := make(chan error, 1)
+	go func() {
+		watchDone <- watchLiveAudioChunks(watchCtx, chunkDir, os.Getenv("WHISPER_MODEL_PATH"), handler.jobManager)
+	}()
+	botErr := handler.teamsBot.RunTeamsBotWithChunks(c.Request.Context(), repoRoot, outputPath, teamsURL, request.BotName, request.MaxMinutes, meetingID.String(), chunkDir, chunkSeconds)
+	stopWatching()
+	watchErr := <-watchDone
+	if botErr != nil {
+		_, _ = handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "FAILED", 0, "Recording Microsoft Teams failed", botErr.Error())
+		c.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("recording Microsoft Teams: %v", botErr)})
+		return
+	}
+	if watchErr != nil {
+		_, _ = handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "FAILED", 0, "Queueing live audio chunks failed", watchErr.Error())
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("queueing live audio chunks: %v", watchErr)})
+		return
+	}
+	if info, err := os.Stat(outputPath); err != nil || info.IsDir() || info.Size() == 0 {
+		_, _ = handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "FAILED", 0, "Recording produced no audio", "Teams bot finished without producing an audio recording")
+		c.JSON(http.StatusBadGateway, gin.H{"error": "Teams bot finished without producing an audio recording"})
+		return
+	}
+	handler.finishLiveBotRecording(c, meeting, startedAt, title, outputPath, chunkDir, teamsURL, "teams_url", "Microsoft Teams")
 }
 
 func (handler *RecordingHandler) ZoomBotRecording(c *gin.Context) {
@@ -562,6 +798,7 @@ func (handler *RecordingHandler) ZoomBotRecording(c *gin.Context) {
 		ZoomURL    string `json:"zoom_url" binding:"required"`
 		BotName    string `json:"bot_name"`
 		MaxMinutes int    `json:"max_minutes"`
+		MeetingID  string `json:"meeting_id"`
 	}
 	if err := c.ShouldBindJSON(&request); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "zoom_url is required"})
@@ -609,77 +846,62 @@ func (handler *RecordingHandler) ZoomBotRecording(c *gin.Context) {
 		return
 	}
 
-	meetingID := uuid.New()
+	meetingID, err := requestedRecordingMeetingID(request.MeetingID)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 	outputPath := filepath.Join(recordingsDir, "zoom-"+meetingID.String()+".wav")
+	chunkDir := filepath.Join(repoRoot, "audio", "live_chunks", meetingID.String())
 	defer os.Remove(outputPath)
 	defer os.Remove(outputPath + ".webm")
 	defer os.Remove(outputPath + ".participants.json")
 
 	startedAt := time.Now()
-	if err := handler.zoomBot.RunZoomBot(c.Request.Context(), repoRoot, outputPath, zoomURL, request.BotName, request.MaxMinutes); err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("recording Zoom: %v", err)})
-		return
-	}
-	if info, err := os.Stat(outputPath); err != nil || info.IsDir() || info.Size() == 0 {
-		c.JSON(http.StatusBadGateway, gin.H{"error": "Zoom bot finished without producing an audio recording"})
-		return
-	}
-
-	audio, err := handler.audio.ExtractAudio(c.Request.Context(), outputPath)
-	if err != nil {
-		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": fmt.Sprintf("processing Zoom audio: %v", err)})
-		return
-	}
-	if err := os.Remove(outputPath); err != nil && !os.IsNotExist(err) {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("cleaning up Zoom recording: %v", err)})
-		return
-	}
-
 	zoomMeetingID, err := handler.zoomBot.ZoomMeetingID(zoomURL)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("reading Zoom meeting ID: %v", err)})
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("reading Zoom meeting ID: %v", err)})
 		return
 	}
+	title := "Zoom meeting " + zoomMeetingID
 	meeting, err := handler.meetings.CreateMeetingWithStatus(c.Request.Context(), repository.Meeting{
-		ID:                 meetingID,
-		Title:              "Zoom meeting " + zoomMeetingID,
-		StartedAt:          startedAt,
-		EndedAt:            startedAt.Add(audio.Duration),
-		DurationSeconds:    audio.Duration.Seconds(),
-		AudioPath:          audio.Path,
-		OrganizationId:     organizationID,
-		ProcessingStatus:   "QUEUED",
-		ProcessingProgress: 0,
-		CurrentStep:        "Queued for processing",
+		ID: meetingID, Title: title, StartedAt: startedAt, EndedAt: startedAt,
+		AudioPath: outputPath, OrganizationId: organizationID,
+		ProcessingStatus: "RECORDING", ProcessingProgress: 0, CurrentStep: "Recording meeting",
 	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("creating meeting: %v", err)})
 		return
 	}
-
-	handler.ingestParticipants(c, outputPath, meeting.ID)
-	taskInfo, err := handler.jobManager.EnqueueMeetingProcess(c.Request.Context(), jobs.MeetingProcessPayload{
-		MeetingID:        meeting.ID,
-		AudioPath:        audio.Path,
-		WhisperModelPath: os.Getenv("WHISPER_MODEL_PATH"),
-	})
-	if err != nil {
-		_, _ = handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "FAILED", 0, "Failed to enqueue task", err.Error())
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("enqueuing processing task: %v", err)})
+	if err := os.MkdirAll(chunkDir, 0o755); err != nil {
+		_, _ = handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "FAILED", 0, "Preparing audio chunks failed", err.Error())
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("creating live chunk directory: %v", err)})
 		return
 	}
-
-	c.JSON(http.StatusAccepted, gin.H{
-		"meeting_id":          meeting.ID,
-		"zoom_url":            zoomURL,
-		"status":              "QUEUED",
-		"processing_status":   "QUEUED",
-		"processing_progress": 0,
-		"current_step":        "Queued for processing",
-		"job_id":              taskInfo.ID,
-		"duration_seconds":    audio.Duration.Seconds(),
-		"message":             "Zoom recording captured and queued for transcription and summarization",
-	})
+	watchCtx, stopWatching := context.WithCancel(context.Background())
+	watchDone := make(chan error, 1)
+	go func() {
+		watchDone <- watchLiveAudioChunks(watchCtx, chunkDir, os.Getenv("WHISPER_MODEL_PATH"), handler.jobManager)
+	}()
+	botErr := handler.zoomBot.RunZoomBotWithChunks(c.Request.Context(), repoRoot, outputPath, zoomURL, request.BotName, request.MaxMinutes, meetingID.String(), chunkDir, liveAudioChunkDurationSeconds())
+	stopWatching()
+	watchErr := <-watchDone
+	if botErr != nil {
+		_, _ = handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "FAILED", 0, "Recording Zoom failed", botErr.Error())
+		c.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("recording Zoom: %v", botErr)})
+		return
+	}
+	if watchErr != nil {
+		_, _ = handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "FAILED", 0, "Queueing live audio chunks failed", watchErr.Error())
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("queueing live audio chunks: %v", watchErr)})
+		return
+	}
+	if info, err := os.Stat(outputPath); err != nil || info.IsDir() || info.Size() == 0 {
+		_, _ = handler.meetings.UpdateMeetingProcessingStatus(c.Request.Context(), meeting.ID, "FAILED", 0, "Recording produced no audio", "Zoom bot finished without producing an audio recording")
+		c.JSON(http.StatusBadGateway, gin.H{"error": "Zoom bot finished without producing an audio recording"})
+		return
+	}
+	handler.finishLiveBotRecording(c, meeting, startedAt, title, outputPath, chunkDir, zoomURL, "zoom_url", "Zoom")
 }
 
 type botParticipantRecord struct {

@@ -16,6 +16,8 @@ audio/*
 debug/*
 !debug/.gitkeep
 debug/
+backups/*
+!backups/.gitkeep
 
 # Database & local sqlite files
 *.db
