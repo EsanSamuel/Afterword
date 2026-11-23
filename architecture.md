@@ -402,7 +402,7 @@ queue for transcription work. Redis must be reachable before the backend starts.
    create a normalized mono, 16 kHz WAV under `audio/`.
 2. The handler creates the meeting row, splits the WAV into five-minute chunks
    by default, and writes a `.ready.json` manifest for each chunk.
-3. Each `meeting:audio-chunk` task is queued on the high-priority `live` queue.
+3. Each `meeting:audio-chunk` task is queued on the dedicated `live` worker queue.
    The request returns `202 Accepted` with the meeting and finalization job IDs.
 4. An Asynq worker runs Whisper on each chunk, shifts segment timestamps to
    recording-relative time, persists transcript segments, and writes a
@@ -419,16 +419,16 @@ end. Once recording stops, the handler queues the same finalization stage.
 `AUDIO_CHUNK_DURATION_SECONDS` controls chunk length (30–3600 seconds; default
 300 seconds).
 
-### Queue priority and recovery
+### Worker isolation and recovery
 
-The worker has two concurrent slots. New chunks and finalizers use the `live`
-queue (weight 10); older recovery work uses `default` (weight 1). At startup,
-the backend scans `audio/live_chunks` and re-enqueues manifests without a
-`.done` marker and finalizers without a `finalized` marker. Recovery files
-modified within 24 hours use `live`; older recovery tasks use `default`.
-Priority chooses the next task when a worker slot becomes free; it does not
-preempt an active Whisper or Python diarization process, and CPU-heavy work can
-still contend for machine resources.
+The backend runs two Asynq servers, each with one worker slot. The `live`
+server handles only newly captured `meeting:audio-chunk` tasks. The `default`
+server handles startup recovery, meeting finalization, and legacy
+`meeting:process` jobs. At startup, the backend scans `audio/live_chunks` and
+re-enqueues manifests without a `.done` marker and finalizers without a
+`finalized` marker. Recovery always uses the background server, regardless of
+age. This reserves a worker slot for live chunks, though CPU-heavy inference
+can still contend for machine resources.
 
 To discard pending jobs, stop the backend and its app-owned inference child
 processes, clear only the app's Asynq Redis keys, and move the pending
@@ -519,16 +519,17 @@ All endpoints are registered in `internal/router/router.go`.
   `REDIS_PASSWORD`. Startup pings Redis with a five-second timeout. If Redis or
   recovery enqueueing fails, the backend prints an error and exits before
   serving HTTP.
-- The Asynq server has two concurrent slots. The `live` queue has weight 10;
-  the `default` recovery queue has weight 1. Weight affects the next task
-  selection but does not preempt active work.
+- Two separate Asynq servers each have one concurrent slot. The live server
+  accepts only new live chunk tasks; recovery and finalization use a separate
+  background server. This isolates worker capacity, but does not reserve CPU
+  cores or memory.
 - Uploaded recordings and live Meet/Teams/Zoom capture create `.ready.json`
   manifests for WAV chunks and enqueue `meeting:audio-chunk` tasks. Workers
   save `.transcript.json` and `.done` files. Finalization combines transcripts,
   runs diarization synchronously, and creates the analysis outputs.
-- At startup, manifests in `audio/live_chunks` without `.done` are recovered.
-  Recent manifests (24 hours or newer) use `live`; older manifests use
-  `default`. `finalize.json` files without a `finalized` marker also recover.
+- At startup, manifests in `audio/live_chunks` without `.done` are recovered
+  on the background server. `finalize.json` files without a `finalized` marker
+  also recover there.
   Redis alone is not the source of truth: manifests can refill a cleared queue.
   See `README.md` for a reset procedure that preserves chunks in an archive.
 
@@ -647,7 +648,7 @@ Configuration is loaded from environment variables (and optional `.env` file via
 
 ## 15. Known Limitations
 
-1. **Shared Worker Capacity:** Live chunks, recovery tasks, and finalization jobs share two Asynq worker slots. A high-priority task cannot preempt an already-running transcription or diarization process, and CPU-heavy inference can slow other jobs.
+1. **Shared Machine Resources:** Live transcription has a reserved worker slot, but background recovery and diarization still use CPU and memory on the same machine and can slow live inference.
 2. **Filesystem-Based Recovery:** Startup scans `audio/live_chunks` and may re-enqueue old manifests after Redis is cleared. Archive pending chunk folders outside that path when performing a full reset.
 3. **Hardcoded Relative Executable Paths:** Some executable and model candidates are relative to the working directory. Start from the repository root or set explicit paths.
 4. **Platform Coupling:** Some binaries use `.exe` paths and subprocess behavior varies by platform.

@@ -1652,6 +1652,23 @@ function MeetingDetail({
             </div>
             )}
             <aside className="detail-side">
+                {detailTab !== 'summary' && <section className="panel meeting-notes-panel">
+                    <div className="panel-heading"><h3>Meeting notes</h3><span className="notes-ai-label"><Icon name="spark" size={13} /> AI</span></div>
+                    {meeting.summary ? <>
+                        <p className="notes-preview">{getSummaryExcerpt(meeting.summary, 220)}</p>
+                        <button className="text-button notes-generate" onClick={() => setDetailTab('summary')}>Show more</button>
+                    </> : <>
+                        <div className="empty-state">Create a concise summary from this conversation.</div>
+                        <button className="text-button notes-generate" onClick={onGenerateSummary} disabled={generatingSummary}>
+                            <Icon name="spark" size={13} />{generatingSummary ? 'Generating…' : 'Generate summary'}
+                        </button>
+                    </>}
+                </section>}
+                <div className="panel decisions-panel">
+                    <div className="panel-heading"><h3>Decisions</h3><span className="count-badge">{meeting.decisions?.length || 0}</span></div>
+                    {meeting.decisions?.map((decision) => <div className="decision" key={decision.id || decision.timestamp_seconds}><span className="decision-check"><Icon name="check" size={14} /></span><p>{decision.decision || decision.text}</p></div>)}
+                    {!meeting.decisions?.length && <div className="empty-state">No decisions found.</div>}
+                </div>
                 <div className="panel participants-panel">
                     <div className="panel-heading">
                         <h3>Participants</h3>
@@ -1747,11 +1764,6 @@ function MeetingDetail({
                     <div className="panel-heading"><h3>Action items</h3><span className="count-badge">{meeting.action_items?.length || 0}</span></div>
                     {meeting.action_items?.map((item) => <ActionRow key={item.id} item={{ ...item, meetingId: meeting.id, meetingTitle: meeting.title }} onToggle={onToggle} />)}
                     {!meeting.action_items?.length && <div className="empty-state">No action items found.</div>}
-                </div>
-                <div className="panel decisions-panel">
-                    <div className="panel-heading"><h3>Decisions</h3></div>
-                    {meeting.decisions?.map((decision) => <div className="decision" key={decision.id || decision.timestamp_seconds}><span className="decision-check"><Icon name="check" size={14} /></span><p>{decision.decision || decision.text}</p></div>)}
-                    {!meeting.decisions?.length && <div className="empty-state">No decisions found.</div>}
                 </div>
             </aside>
             </>}

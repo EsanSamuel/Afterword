@@ -77,7 +77,7 @@ flowchart LR
    normalizes the audio to mono, 16 kHz WAV and writes each completed chunk
    under `audio/live_chunks/<meeting-id>/` with a `.ready.json` manifest.
 6. A watcher enqueues each ready chunk as a `meeting:audio-chunk` Asynq task on
-   the high-priority `live` queue. Whisper runs during the meeting; successful
+   the dedicated `live` worker. Whisper runs during the meeting; successful
    chunks receive `.transcript.json` and `.done` files and transcript segments
    are persisted incrementally.
 7. When capture ends, the handler writes `finalize.json` and queues
@@ -161,12 +161,13 @@ normalization fails, the meeting cannot be saved, or the processing job cannot
 be queued. On enqueue failure, it marks the created meeting `FAILED`.
 
 Redis is required before the backend starts. Startup pings Redis and exits with
-an explicit error if the connection fails. The worker uses two concurrent
-slots: live chunks use a high-priority queue and older recovery tasks use a
-lower-priority queue. Queue priority cannot interrupt active inference or
-prevent CPU contention with an already-running diarization task. On restart,
-unfinished `.ready.json` manifests under `audio/live_chunks` are re-enqueued;
-see the queue reset instructions in the main `README.md` before clearing Redis.
+an explicit error if the connection fails. The backend runs separate one-slot
+Asynq servers: the live server handles new chunks, while the background server
+handles recovery, finalization, and legacy meeting jobs. This keeps background
+jobs from taking the live worker slot, but CPU and memory are still shared. On
+restart, unfinished `.ready.json` manifests under `audio/live_chunks` are
+re-enqueued on the background server; see the queue reset instructions in the
+main `README.md` before clearing Redis.
 
 Capture failures are returned to the caller; successful requests return a
 `PROCESSING` response once capture and queueing complete. The job's progress can

@@ -13,15 +13,15 @@
 ### 1.1. Context & Recent Milestones
 The current implementation supports Meet, Teams, and Zoom bot capture and a
 Redis/Asynq background pipeline. Recordings are split into WAV chunks, live
-chunks receive higher queue priority than older recovery work, and finalization
-runs diarization and meeting analysis after transcription. This document's
+chunks use a dedicated worker slot, and finalization runs on a separate
+background worker for diarization and meeting analysis after transcription. This document's
 architecture diagrams describe the broader target design and are not a
 deployment guide for current queue behavior; see `README.md` and
 `architecture.md` for current operations.
 
 ### 1.2. The Next Core Challenges
 1. **Platform Speaker Identity:** Capture receives a composite audio mix. Acoustic clustering (Pyannote) groups speaker turns but cannot map every anonymous label to a real participant without reliable platform signals or voiceprints.
-2. **Queue Isolation and Recovery Operations:** The current worker uses two slots. Queue priority does not preempt active Whisper or diarization work; the target design should isolate live transcription capacity from long-running recovery and finalization work.
+2. **Inference Resource Isolation:** Live transcription has a reserved worker slot, but recovery and diarization still share CPU and memory with it. The target design should isolate compute resources for live workloads as well as queue capacity.
 
 ---
 

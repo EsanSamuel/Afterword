@@ -51,14 +51,15 @@ type MeetingFinalizeAudioPayload struct {
 }
 
 type JobManager struct {
-	client        *asynq.Client
-	server        *asynq.Server
-	mux           *asynq.ServeMux
-	transcription services.TranscribeService
-	meetings      *dbservices.MeetingService
-	transcripts   *dbservices.TranscriptService
-	logger        *logClient.Client
-	redisClient   *redis.Client
+	client           *asynq.Client
+	liveServer       *asynq.Server
+	backgroundServer *asynq.Server
+	mux              *asynq.ServeMux
+	transcription    services.TranscribeService
+	meetings         *dbservices.MeetingService
+	transcripts      *dbservices.TranscriptService
+	logger           *logClient.Client
+	redisClient      *redis.Client
 }
 
 func NewJobManager(
@@ -81,12 +82,23 @@ func NewJobManager(
 		Password: cfg.Redis.Password,
 		DB:       cfg.Redis.DB,
 	})
-	server := asynq.NewServer(
+	liveServer := asynq.NewServer(
 		redisOpt,
 		asynq.Config{
-			Concurrency: 2, // Limit concurrent heavy AI inference jobs
+			Concurrency: 1,
 			Queues: map[string]int{
-				queueLive:     10,
+				queueLive: 1,
+			},
+			RetryDelayFunc: func(n int, e error, t *asynq.Task) time.Duration {
+				return 10 * time.Second
+			},
+		},
+	)
+	backgroundServer := asynq.NewServer(
+		redisOpt,
+		asynq.Config{
+			Concurrency: 1,
+			Queues: map[string]int{
 				queueRecovery: 1,
 			},
 			RetryDelayFunc: func(n int, e error, t *asynq.Task) time.Duration {
@@ -96,14 +108,15 @@ func NewJobManager(
 	)
 
 	jm := &JobManager{
-		client:        client,
-		server:        server,
-		mux:           asynq.NewServeMux(),
-		transcription: transcription,
-		meetings:      meetings,
-		transcripts:   transcripts,
-		logger:        logger,
-		redisClient:   redisClient,
+		client:           client,
+		liveServer:       liveServer,
+		backgroundServer: backgroundServer,
+		mux:              asynq.NewServeMux(),
+		transcription:    transcription,
+		meetings:         meetings,
+		transcripts:      transcripts,
+		logger:           logger,
+		redisClient:      redisClient,
 	}
 
 	jm.mux.HandleFunc(TypeMeetingProcess, jm.handleMeetingProcess)
@@ -131,7 +144,14 @@ func (jm *JobManager) Start() error {
 	if err := jm.recoverIncrementalAudioTasks(); err != nil {
 		return fmt.Errorf("recovering incremental audio tasks: %w", err)
 	}
-	return jm.server.Start(jm.mux)
+	if err := jm.liveServer.Start(jm.mux); err != nil {
+		return fmt.Errorf("starting live transcription worker: %w", err)
+	}
+	if err := jm.backgroundServer.Start(jm.mux); err != nil {
+		jm.liveServer.Shutdown()
+		return fmt.Errorf("starting recovery/finalization worker: %w", err)
+	}
+	return nil
 }
 
 func (jm *JobManager) EnqueueAudioChunk(ctx context.Context, chunk services.AudioChunk, modelPath string) (*asynq.TaskInfo, error) {
@@ -152,7 +172,7 @@ func (jm *JobManager) enqueueAudioChunk(ctx context.Context, chunk services.Audi
 }
 
 func (jm *JobManager) EnqueueMeetingFinalizeAudio(ctx context.Context, payload MeetingFinalizeAudioPayload) (*asynq.TaskInfo, error) {
-	return jm.enqueueMeetingFinalizeAudio(ctx, payload, queueLive)
+	return jm.enqueueMeetingFinalizeAudio(ctx, payload, queueRecovery)
 }
 
 func (jm *JobManager) enqueueMeetingFinalizeAudio(ctx context.Context, payload MeetingFinalizeAudioPayload, queue string) (*asynq.TaskInfo, error) {
@@ -165,7 +185,8 @@ func (jm *JobManager) enqueueMeetingFinalizeAudio(ctx context.Context, payload M
 }
 
 func (jm *JobManager) Shutdown() {
-	jm.server.Shutdown()
+	jm.liveServer.Shutdown()
+	jm.backgroundServer.Shutdown()
 	_ = jm.client.Close()
 	_ = jm.redisClient.Close()
 }
@@ -187,7 +208,7 @@ func (jm *JobManager) recoverIncrementalAudioTasks() error {
 		if _, err := os.Stat(chunk.FilePath + ".done"); err == nil {
 			continue
 		}
-		if _, err := jm.enqueueAudioChunk(context.Background(), chunk, os.Getenv("WHISPER_MODEL_PATH"), recoveryQueue(readyPath)); err != nil {
+		if _, err := jm.enqueueAudioChunk(context.Background(), chunk, os.Getenv("WHISPER_MODEL_PATH"), queueRecovery); err != nil {
 			return err
 		}
 	}
@@ -207,21 +228,11 @@ func (jm *JobManager) recoverIncrementalAudioTasks() error {
 		if _, err := os.Stat(filepath.Join(filepath.Dir(finalizePath), "finalized")); err == nil {
 			continue
 		}
-		if _, err := jm.enqueueMeetingFinalizeAudio(context.Background(), payload, recoveryQueue(finalizePath)); err != nil && !errors.Is(err, asynq.ErrDuplicateTask) {
+		if _, err := jm.enqueueMeetingFinalizeAudio(context.Background(), payload, queueRecovery); err != nil && !errors.Is(err, asynq.ErrDuplicateTask) {
 			return err
 		}
 	}
 	return nil
-}
-
-// Recent interrupted recordings should resume ahead of old backlog; older
-// recoveries remain on the low-priority default queue.
-func recoveryQueue(path string) string {
-	info, err := os.Stat(path)
-	if err == nil && time.Since(info.ModTime()) <= 24*time.Hour {
-		return queueLive
-	}
-	return queueRecovery
 }
 
 func (jm *JobManager) handleAudioChunkProcess(ctx context.Context, task *asynq.Task) error {
@@ -230,14 +241,16 @@ func (jm *JobManager) handleAudioChunkProcess(ctx context.Context, task *asynq.T
 		return fmt.Errorf("unmarshaling audio chunk task: %w", err)
 	}
 	chunk := payload.Chunk
-	fmt.Printf("[Audio Chunk] picked up meeting=%s index=%d file=%s\n", chunk.MeetingID, chunk.Index, chunk.FilePath)
 	meetingID, err := uuid.Parse(chunk.MeetingID)
 	if err != nil {
 		return fmt.Errorf("invalid meeting ID on chunk %d: %w", chunk.Index, err)
 	}
 	if _, err := os.Stat(chunk.FilePath + ".done"); err == nil {
 		return nil
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("checking completion marker for chunk %d: %w", chunk.Index, err)
 	}
+	fmt.Printf("[Audio Chunk] picked up meeting=%s index=%d file=%s\n", chunk.MeetingID, chunk.Index, chunk.FilePath)
 	transcriptPath := chunk.FilePath + ".transcript.json"
 	var output *services.WhisperOutput
 	if data, err := os.ReadFile(transcriptPath); err == nil {

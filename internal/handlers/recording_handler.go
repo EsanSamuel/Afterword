@@ -562,6 +562,11 @@ func watchLiveAudioChunks(ctx context.Context, chunkDir, modelPath string, manag
 			if err := json.Unmarshal(data, &chunk); err != nil {
 				return fmt.Errorf("reading chunk manifest %s: %w", readyPath, err)
 			}
+			if _, err := os.Stat(chunk.FilePath + ".done"); err == nil {
+				continue
+			} else if !os.IsNotExist(err) {
+				return fmt.Errorf("checking completion marker for chunk %d: %w", chunk.Index, err)
+			}
 			if _, err := manager.EnqueueAudioChunk(enqueueCtx, chunk, modelPath); err != nil {
 				return fmt.Errorf("queueing audio chunk %d: %w", chunk.Index, err)
 			}

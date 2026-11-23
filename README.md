@@ -247,16 +247,17 @@ combines the chunk transcripts, runs speaker diarization, and creates the
 meeting analysis.
 
 `AUDIO_CHUNK_DURATION_SECONDS` changes the chunk length (30–3600 seconds;
-default 300). The Asynq worker has two concurrent slots. New live chunks and
-recent recovery jobs use the higher-priority `live` queue; older recovery jobs
-use the lower-priority `default` queue. Priority affects which job starts next;
-it does not interrupt a Whisper or diarization process that is already running.
+default 300). The backend runs two separate single-slot Asynq workers. The
+`live` worker handles newly captured chunks; the `default` worker handles
+startup recovery, finalization, and legacy meeting jobs. This reserves a worker
+slot for live chunks, though heavy recovery or diarization can still compete for
+CPU and memory.
 
 On startup, the backend scans `audio/live_chunks` and re-enqueues chunks that
 have a `.ready.json` manifest but no `.done` marker, plus unfinished meeting
-finalizers. This lets interrupted work resume, but stale manifests can also
-repopulate Redis. Archived chunk folders outside `audio/live_chunks` are not
-scanned.
+finalizers. Recovery and finalization use the separate `default` worker, so
+they cannot occupy the live worker slot. They can still compete for CPU and
+memory. Archived chunk folders outside `audio/live_chunks` are not scanned.
 
 ---
 
@@ -360,7 +361,7 @@ architecture.md          # Comprehensive architecture and technical documentatio
 ## Troubleshooting
 
 - **Redis connection error / background worker unavailable:** Start Redis and verify `redis-cli ping` returns `PONG`. The backend will not start its HTTP service without Redis.
-- **A chunk is not being processed:** Check the backend console for `[Audio Chunk] picked up` and `[Whisper] resolved`. The first confirms the worker received the task; the second reports whether it selected `whisper-cli` or the Python fallback. Check that the chunk has a `.ready.json` manifest and that no `.done` marker already exists. Active inference is not preempted by higher-priority tasks and may take several minutes per chunk on CPU.
+- **A chunk is not being processed:** Check the backend console for `[Audio Chunk] picked up` and `[Whisper] resolved`. The first confirms the live worker received the task; the second reports whether it selected `whisper-cli` or the Python fallback. Check that the chunk has a `.ready.json` manifest and no `.done` marker. The reserved live worker prevents recovery/finalization jobs from occupying its queue slot, but CPU-heavy diarization can still slow Whisper.
 - **Whisper executable not found:** Build `whisper.cpp` using CMake or set `WHISPER_CLI_PATH` in `.env`. Python transcription is used only if the CLI or selected GGML model is unavailable.
 - **Whisper model not found:** Ensure `ggml-base.bin` exists in `whisper/whisper.cpp/` or `whisper/whisper.cpp/models/`, or set `WHISPER_MODEL_PATH` in `.env`.
 - **Ollama connection refused:** Ensure the Ollama daemon is running (`ollama serve` or Ollama desktop app) and that models `llama3.1` and `all-minilm` are pulled (`ollama list`).
