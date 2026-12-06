@@ -1029,7 +1029,7 @@ function AppShell({ theme, toggleTheme, setTheme }) {
     return (
         <div className="app-shell">
             <aside className="sidebar">
-                <div className="brand"><span className="brand-mark">T</span><span>Techyz</span></div>
+                <div className="brand"><span className="brand-mark">A</span><span>Afterword</span></div>
                 <div className="workspace-label">Workspace</div>
                 <nav aria-label="Workspace navigation">{navItems.map((item) => <button className={`nav-item ${view === item.id || (view === 'detail' && item.id === 'meetings') ? 'active' : ''}`} key={item.id} onClick={() => setView(item.id)} title={item.label} aria-current={view === item.id || (view === 'detail' && item.id === 'meetings') ? 'page' : undefined}><span className="nav-glyph"><Icon name={item.icon} size={18} /></span><span className="nav-label">{item.label}</span>{item.id === 'actions' && openActions.length > 0 && <span className="nav-count">{openActions.length}</span>}</button>)}</nav>
                 <div className="sidebar-bottom">

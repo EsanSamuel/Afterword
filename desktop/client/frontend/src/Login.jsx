@@ -61,7 +61,7 @@ export default function Login({ theme, toggleTheme }) {
         <div className="auth-shell">
             <div className="auth-card">
                 <div className="auth-header">
-                    <div className="brand"><span className="brand-mark">T</span><span>Techyz</span></div>
+                    <div className="brand"><span className="brand-mark">A</span><span>Afterword</span></div>
                     {toggleTheme && (
                         <button
                             type="button"
