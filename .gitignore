@@ -59,3 +59,7 @@ desktop/client/build/bin/
 .DS_Store
 Thumbs.db
 server
+
+# Speaker identity data and extracted voice clips
+speaker_embeddings/
+speaker_segments/
