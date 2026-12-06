@@ -18,6 +18,9 @@ debug/*
 debug/
 backups/*
 !backups/.gitkeep
+Agensi-Skills/*
+!Agensi-Skills/.gitkeep
+
 
 # Database & local sqlite files
 *.db
