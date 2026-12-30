@@ -4,10 +4,14 @@ import { api, getApiBaseUrl, getMeetingAudioUrl } from './services/api';
 import { AuthProvider, useAuth } from './AuthContext';
 import Login from './Login';
 import Icon from './Icon';
+import MeetingAssistant from './MeetingAssistant';
+import AISettings from './AISettings';
+import { MotionToggle, MagneticButton, HoldConfirm, GlideTabs, OriginMenu, ExpandSearch, SkeletonHandoff, VelocitySeek, LiquidHeart } from './MotionControls';
 
 const navItems = [
     { id: 'overview', label: 'Home', icon: 'home' },
     { id: 'meetings', label: 'Conversations', icon: 'meetings' },
+    { id: 'assistant', label: 'Meeting assistant', icon: 'spark' },
     { id: 'actions', label: 'Action items', icon: 'actions' },
     { id: 'settings', label: 'Settings', icon: 'settings' },
 ];
@@ -87,8 +91,8 @@ function getInitials(name = '') {
 
 function getAvatarColor(name = '') {
     const colors = [
-        '#287d72', '#3c907d', '#627d58', '#ba7658', '#bf825a',
-        '#54818a', '#846f58', '#6b8f84', '#b66b67', '#426762'
+        '#345da5', '#5266ad', '#536879', '#a05c43', '#97643e',
+        '#3b647e', '#715b4a', '#62719c', '#a35358', '#445576'
     ];
     let hash = 0;
     for (let i = 0; i < name.length; i++) {
@@ -342,6 +346,19 @@ function AppShell({ theme, toggleTheme, setTheme }) {
     const [meetings, setMeetings] = useState([]);
     const [selectedId, setSelectedId] = useState(null);
     const [query, setQuery] = useState('');
+    const [searchFocus, setSearchFocus] = useState(0);
+    const [loadingMeetings, setLoadingMeetings] = useState(true);
+    const [favoritesOnly, setFavoritesOnly] = useState(false);
+    const [favorites, setFavorites] = useState(() => {
+        try { const saved = JSON.parse(localStorage.getItem('afterword.favoriteMeetings') || '[]'); return Array.isArray(saved) ? saved : []; } catch { return []; }
+    });
+    function toggleFavorite(id) {
+        setFavorites(current => {
+            const next = current.includes(id) ? current.filter(value => value !== id) : [...current, id];
+            localStorage.setItem('afterword.favoriteMeetings', JSON.stringify(next));
+            return next;
+        });
+    }
     const [apiOnline, setApiOnline] = useState(false);
     const [uploading, setUploading] = useState(false);
     const [importTranscript, setImportTranscript] = useState([]);
@@ -397,6 +414,7 @@ function AppShell({ theme, toggleTheme, setTheme }) {
     }, [joiningBot, liveBotMeetingId]);
 
     async function loadMeetingsFromDatabase() {
+        setLoadingMeetings(true);
         try {
             const items = await api.meetings.list();
             const databaseMeetings = Array.isArray(items) ? items.map(normalizeMeeting) : [];
@@ -410,6 +428,8 @@ function AppShell({ theme, toggleTheme, setTheme }) {
             setSelectedId(null);
             setNotice(error instanceof Error ? `GET /api/v1/meetings failed: ${error.message}` : 'GET /api/v1/meetings failed.');
             console.error('Failed to load meetings from GET /api/v1/meetings', error);
+        } finally {
+            setLoadingMeetings(false);
         }
     }
 
@@ -425,6 +445,7 @@ function AppShell({ theme, toggleTheme, setTheme }) {
                 setApiOnline(false);
                 setMeetings([]);
                 setSelectedId(null);
+                setLoadingMeetings(false);
                 setNotice(error instanceof Error ? `Could not load meetings: ${error.message}` : 'Could not load meetings from the backend.');
                 console.error('Failed to load meetings from the backend', error);
             }
@@ -489,7 +510,7 @@ function AppShell({ theme, toggleTheme, setTheme }) {
     }, []);
 
     const selectedMeeting = meetings.find((meeting) => meeting.id === selectedId) || null;
-    const filteredMeetings = useMemo(() => meetings.filter((meeting) => `${meeting.title || ''} ${meeting.summary || ''}`.toLowerCase().includes(query.toLowerCase())), [meetings, query]);
+    const filteredMeetings = useMemo(() => meetings.filter((meeting) => (!favoritesOnly || favorites.includes(meeting.id)) && `${meeting.title || ''} ${meeting.summary || ''}`.toLowerCase().includes(query.toLowerCase())), [meetings, query, favoritesOnly, favorites]);
     const actionItems = meetings.flatMap((meeting) => (meeting.action_items || []).map((item) => ({ ...item, meetingTitle: meeting.title, meetingId: meeting.id })));
     const openActions = actionItems.filter((item) => !item.completed);
 
@@ -529,7 +550,6 @@ function AppShell({ theme, toggleTheme, setTheme }) {
     }
 
     async function deleteMeeting(meeting) {
-        if (!window.confirm(`Delete "${meeting.title || 'this meeting'}"? This also removes its transcript, decisions, and action items.`)) return;
         try {
             await api.meetings.remove(meeting.id);
             setMeetings((current) => current.filter((item) => item.id !== meeting.id));
@@ -1053,30 +1073,27 @@ function AppShell({ theme, toggleTheme, setTheme }) {
             </aside>
             <main className="main-content">
                 <header className="topbar">
-                    <div className="breadcrumbs">{user.organization ? user.organization : 'Local workspace'} <span>/</span> {view === 'detail' ? selectedMeeting?.title : view === 'overview' ? 'Home' : view === 'actions' ? 'Action items' : view === 'settings' ? 'Settings' : 'Conversations'}</div>
+                    <div className="breadcrumbs">{user.organization ? user.organization : 'Local workspace'} <span>/</span> {view === 'detail' ? selectedMeeting?.title : view === 'overview' ? 'Home' : view === 'assistant' ? 'Meeting assistant' : view === 'actions' ? 'Action items' : view === 'settings' ? 'Settings' : 'Conversations'}</div>
                     <div className="topbar-actions">
-                        <button
-                            className="theme-toggle-btn"
-                            onClick={toggleTheme}
-                            aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-                            title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-                        >
-                            <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={16} />
-                        </button>
-                        <button className="icon-button" aria-label="Search conversations" onClick={() => setView('meetings')}>
+                        <OriginMenu label="New" items={[{ label: recording ? 'Stop recording' : 'Record meeting', action: toggleRecording }, { label: 'Import recording', action: () => fileInput.current?.click() }, { label: 'Invite notetaker', action: () => setJoinBotModalOpen(true) }]} />
+                        <span className="theme-switch"><Icon name={theme === 'dark' ? 'moon' : 'sun'} size={16} /><MotionToggle checked={theme === 'dark'} onChange={toggleTheme} label="Dark mode" /></span>
+                        <button className="icon-button" aria-label="Search conversations" onClick={() => { setView('meetings'); setSearchFocus(value => value + 1); }}>
                             <Icon name="search" size={16} />
                         </button>
                     </div>
                 </header>
                 {notice && <div className="notice" role="status" aria-live="polite"><span className="notice-message">{notice}</span><button onClick={() => setNotice('')}>Dismiss</button></div>}
                 <div className="page-wrap">
-                    {view === 'overview' && <Overview meetings={meetings} openActions={openActions} onOpenMeeting={openMeeting} onViewMeetings={() => setView('meetings')} onUpload={() => fileInput.current?.click()} onRecord={toggleRecording} onJoinWithBot={() => setJoinBotModalOpen(true)} recording={recording} recordingSeconds={recordingSeconds} workspaceName={user?.name || workspaceName} />}
-                    {view === 'meetings' && <MeetingLibrary meetings={filteredMeetings} query={query} setQuery={setQuery} onOpenMeeting={openMeeting} onUpload={() => fileInput.current?.click()} onRecord={toggleRecording} onJoinWithBot={() => setJoinBotModalOpen(true)} recording={recording} recordingSeconds={recordingSeconds} onRefresh={loadMeetingsFromDatabase} />}
+                    {view === 'overview' && <SkeletonHandoff loading={loadingMeetings}><Overview meetings={meetings} openActions={openActions} onOpenMeeting={openMeeting} onViewMeetings={() => setView('meetings')} onUpload={() => fileInput.current?.click()} onRecord={toggleRecording} onJoinWithBot={() => setJoinBotModalOpen(true)} recording={recording} recordingSeconds={recordingSeconds} workspaceName={user?.name || workspaceName} /></SkeletonHandoff>}
+                    {view === 'meetings' && <SkeletonHandoff loading={loadingMeetings}><MeetingLibrary meetings={filteredMeetings} query={query} setQuery={setQuery} focusSearch={searchFocus} favoritesOnly={favoritesOnly} onFavoritesOnly={() => setFavoritesOnly(!favoritesOnly)} onOpenMeeting={openMeeting} onUpload={() => fileInput.current?.click()} onRecord={toggleRecording} onJoinWithBot={() => setJoinBotModalOpen(true)} recording={recording} recordingSeconds={recordingSeconds} onRefresh={loadMeetingsFromDatabase} /></SkeletonHandoff>}
                     {view === 'actions' && <ActionView items={actionItems} onToggle={toggleAction} onOpenMeeting={openMeeting} />}
+                    {view === 'assistant' && <MeetingAssistant onOpenMeeting={openMeeting} />}
                     {view === 'settings' && <Settings apiBaseUrl={apiBaseUrl} apiOnline={apiOnline} workspaceName={workspaceName} onSaveApiBaseUrl={saveApiBaseUrl} onSaveWorkspaceName={saveWorkspaceName} audioDevices={audioDevices} microphoneDeviceId={microphoneDeviceId} onSaveMicrophoneDevice={saveMicrophoneDevice} theme={theme} onSaveTheme={setTheme} />}
                     {view === 'detail' && selectedMeeting && <>
                         <MeetingDetail
                             meeting={selectedMeeting}
+                            favorite={favorites.includes(selectedMeeting.id)}
+                            onFavorite={() => toggleFavorite(selectedMeeting.id)}
                             onBack={() => setView('meetings')}
                             onToggle={toggleAction}
                             editingTitle={editingMeetingTitle}
@@ -1148,7 +1165,7 @@ function Overview({ meetings, openActions, onOpenMeeting, onViewMeetings, onUplo
             {meetings.length > 0 && <div className="intro-actions">
                 <RecordingButton onRecord={onRecord} recording={recording} recordingSeconds={recordingSeconds} />
                 <JoinBotButton onClick={onJoinWithBot} />
-                <button className="primary-button" onClick={onUpload}><Icon name="plus" size={14} /> Import</button>
+                <MagneticButton className="primary-button" onClick={onUpload}><Icon name="plus" size={14} /> Import</MagneticButton>
             </div>}
         </PageIntro>
         <div className="stats-row">
@@ -1169,15 +1186,13 @@ function Overview({ meetings, openActions, onOpenMeeting, onViewMeetings, onUplo
                 <span className="empty-wave wave-one"></span><span className="empty-wave wave-two"></span><span className="empty-wave wave-three"></span><span className="empty-wave wave-four"></span><span className="empty-wave wave-five"></span>
             </div>
             <div className="empty-dashboard-copy">
-                <span className="empty-kicker">YOUR MEETING MEMORY STARTS HERE</span>
-                <h2>Be present. We’ll take notes.</h2>
+                <h2>No conversations yet</h2>
                 <p>Record a conversation or invite your notetaker. You’ll find the transcript, decisions, and follow-ups here afterward.</p>
                 <div className="empty-dashboard-actions">
                     <RecordingButton onRecord={onRecord} recording={recording} recordingSeconds={recordingSeconds} />
                     <JoinBotButton onClick={onJoinWithBot} />
                     <button className="empty-import-button" onClick={onUpload}><Icon name="export" size={15} /> Import a recording</button>
                 </div>
-                <span className="empty-footnote"><Icon name="spark" size={13} /> Your notes stay in your workspace.</span>
             </div>
         </section>}
         {meetings.length > 0 && <section className="lower-grid">
@@ -1218,22 +1233,20 @@ function MeetingCard({ meeting, onClick }) {
     </button>;
 }
 
-function MeetingLibrary({ meetings, query, setQuery, onOpenMeeting, onUpload, onRecord, onJoinWithBot, recording, recordingSeconds, onRefresh }) {
+function MeetingLibrary({ meetings, query, setQuery, focusSearch, favoritesOnly, onFavoritesOnly, onOpenMeeting, onUpload, onRecord, onJoinWithBot, recording, recordingSeconds, onRefresh }) {
     return <>
         <PageIntro eyebrow="Library" title="Conversations">
             <div className="intro-actions">
                 <RecordingButton onRecord={onRecord} recording={recording} recordingSeconds={recordingSeconds} />
                 <JoinBotButton onClick={onJoinWithBot} />
-                <button className="primary-button" onClick={onUpload}><Icon name="plus" size={14} /> Import</button>
+                <MagneticButton className="primary-button" onClick={onUpload}><Icon name="plus" size={14} /> Import</MagneticButton>
             </div>
         </PageIntro>
         <div className="library-toolbar">
-            <div className="search-field">
-                <Icon name="search" size={16} />
-                <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search conversations" />
-            </div>
+            <ExpandSearch value={query} onChange={setQuery} focusRequest={focusSearch} />
             <div className="library-tools">
                 <span className="result-count">{meetings.length} conversations</span>
+                <button className="text-button" aria-pressed={favoritesOnly} onClick={onFavoritesOnly}>{favoritesOnly ? 'Show all' : 'Favorites'}</button>
                 <button className="refresh-button" onClick={onRefresh}>Refresh</button>
             </div>
         </div>
@@ -1518,18 +1531,8 @@ function MeetingAudio({ meeting }) {
         </div>
         <div className="audio-timeline">
             <div className="audio-time-labels"><span>{formatTime(currentTime)}</span><span>{duration ? formatTime(duration) : '--:--'}</span></div>
-            <input
-                className="audio-seek"
-                type="range"
-                min="0"
-                max={duration || 1}
-                step="0.1"
-                value={Math.min(currentTime, duration || 0)}
-                style={{ '--audio-progress': `${duration ? (currentTime / duration) * 100 : 0}%` }}
-                onChange={(event) => { if (audioRef.current) audioRef.current.currentTime = Number(event.target.value); }}
-                aria-label="Seek through recording"
-                disabled={!duration}
-            />
+            <VelocitySeek value={Math.min(currentTime, duration || 0)} max={duration} label={formatTime(currentTime)} progress={`${duration ? (currentTime / duration) * 100 : 0}%`}
+                onChange={event => { const time = Number(event.target.value); if (audioRef.current) audioRef.current.currentTime = time; setCurrentTime(time); }} />
         </div>
         <button className="audio-speed-button" type="button" onClick={changePlaybackRate} aria-label={`Playback speed ${playbackRate} times`} title="Change playback speed">{playbackRate}×</button>
         <small className="audio-hint">Click a transcript timestamp to jump to that moment.</small>
@@ -1538,6 +1541,8 @@ function MeetingAudio({ meeting }) {
 
 function MeetingDetail({
     meeting,
+    favorite,
+    onFavorite,
     onBack,
     onToggle,
     editingTitle,
@@ -1585,25 +1590,28 @@ function MeetingDetail({
                 <p className="detail-meta">{formatDuration(meeting.duration_seconds)} <span>·</span> {meeting.transcript?.length || 0} segments <span>·</span> {meeting.action_items?.length || 0} action items <span>·</span> {meeting.participants?.length || 0} participants</p>
             </div>
             <div className="detail-header-actions">
-                <button className="icon-danger-button" onClick={onDelete} aria-label="Delete meeting" title="Delete meeting">
+                <LiquidHeart active={favorite} onToggle={onFavorite} />
+                <HoldConfirm className="delete-confirm" label="Delete meeting" onConfirm={onDelete} confirmation={`Delete ${meeting.title || 'this meeting'} and its transcript, decisions and action items?`}>
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
                         <path d="M4 7h16" />
                         <path d="M9 7V4h6v3" />
                         <path d="M6 7l1 13h10l1-13" />
                         <path d="M10 11v6" />
                         <path d="M14 11v6" />
-                    </svg>
-                </button>
+                    </svg> Delete
+                </HoldConfirm>
             </div>
         </div>
-        <div className="detail-tabs" role="tablist" aria-label="Meeting details">
+        <GlideTabs role="tablist" aria-label="Meeting details">
             <button className={`detail-tab ${detailTab === 'conversation' ? 'active' : ''}`} role="tab" aria-selected={detailTab === 'conversation'} onClick={() => setDetailTab('conversation')}>Conversation</button>
             <button className={`detail-tab ${detailTab === 'summary' ? 'active' : ''}`} role="tab" aria-selected={detailTab === 'summary'} onClick={() => setDetailTab('summary')}>Summary</button>
+            <button className={`detail-tab ${detailTab === 'assistant' ? 'active' : ''}`} role="tab" aria-selected={detailTab === 'assistant'} onClick={() => setDetailTab('assistant')}>Ask this meeting</button>
             <button className={`detail-tab ${detailTab === 'speakers' ? 'active' : ''}`} role="tab" aria-selected={detailTab === 'speakers'} onClick={() => setDetailTab('speakers')}>
                 Speakers <span className="detail-tab-count">{new Set((meeting.transcript || []).map((segment) => segment.speaker_id || segment.speaker).filter(Boolean)).size}</span>
             </button>
-        </div>
-        <div className={`detail-grid ${detailTab === 'speakers' ? 'speakers-view' : ''}`}>
+        </GlideTabs>
+        <div hidden={detailTab !== 'assistant'}><MeetingAssistant key={meeting.id} meeting={meeting} onOpenMeeting={() => setDetailTab('conversation')} /></div>
+        {detailTab !== 'assistant' && <div className={`detail-grid ${detailTab === 'speakers' ? 'speakers-view' : ''}`}>
             {detailTab === 'speakers' ? <SpeakerEditor meeting={meeting} onSave={onRenameSpeakers} /> : <>
             {detailTab === 'summary' ? (
                 <section className="summary-banner">
@@ -1767,7 +1775,7 @@ function MeetingDetail({
                 </div>
             </aside>
             </>}
-        </div>
+        </div>}
     </>;
 }
 
@@ -1890,6 +1898,13 @@ function Settings({ apiBaseUrl, apiOnline, workspaceName, onSaveApiBaseUrl, onSa
     return <>
         <PageIntro eyebrow="Workspace" title="Settings" />
         <div className="settings-grid">
+            <AISettings />
+            <section className="panel settings-panel">
+                <h3>Database</h3>
+                <p className="settings-copy">Enter your personal PostgreSQL connection string. This field is not yet connected to database storage.</p>
+                <label className="settings-label" htmlFor="database-url">Database connection string</label>
+                <input id="database-url" className="settings-input" type="password" autoComplete="off" spellCheck={false} placeholder="postgresql://user:password@host:5432/database" />
+            </section>
             <section className="panel settings-panel">
                 <h3>Appearance</h3>
                 <p className="settings-copy">Choose light or dark. You can also switch from the top bar.</p>

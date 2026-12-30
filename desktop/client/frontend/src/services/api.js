@@ -32,6 +32,9 @@ function jsonRequest(method, body) {
 
 export const api = {
     health: () => request('/health'),
+    rag: {
+        ask: (payload) => request('/api/v1/rag/ask', jsonRequest('POST', payload)),
+    },
     auth: {
         setup: (payload) => request('/api/v1/auth/setup', jsonRequest('POST', payload)),
         login: (email, password) => request('/api/v1/auth/login', jsonRequest('POST', { email, password })),

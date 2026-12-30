@@ -4,14 +4,18 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
+	"example.com/internal/chat"
 	"example.com/internal/config"
 	"example.com/internal/db"
 	"example.com/internal/db/sqlc"
 	"example.com/internal/handlers"
 	"example.com/internal/jobs"
 	"example.com/internal/llm"
+	"example.com/internal/modelsettings"
+	"example.com/internal/rag"
 	"example.com/internal/repository"
 	"example.com/internal/router"
 	"example.com/internal/services"
@@ -22,6 +26,25 @@ func main() {
 	cfg, err := config.LoadConfig()
 	if err != nil {
 		panic(err)
+	}
+	modelFile := os.Getenv("AI_MODEL_SETTINGS_FILE")
+	if modelFile == "" {
+		modelFile = "./data/ai-models.json"
+	}
+	modelStore := modelsettings.NewStore(modelFile)
+	prefs, err := modelStore.Load()
+	if err != nil {
+		fmt.Println("Could not read AI model preferences; using environment defaults")
+	}
+	if strings.EqualFold(cfg.LLM.Provider, "ollama") && os.Getenv("OLLAMA_MODEL") == "" && prefs.Generation != "" {
+		cfg.LLM.OllamaModel = prefs.Generation
+	}
+	ragModel := os.Getenv("RAG_OLLAMA_MODEL")
+	if ragModel == "" {
+		ragModel = prefs.RAG
+	}
+	if ragModel == "" {
+		ragModel = cfg.LLM.OllamaModel
 	}
 	s := cfg.Server
 	serverAddr := fmt.Sprintf(":%s", s.Port)
@@ -88,9 +111,37 @@ func main() {
 	recordingHandler := handlers.NewRecordingHandler(fileService, audioService, transcribeService, meetingService, transcriptService, jobManager, meetBotService, teamsBotService, zoomBotService, LOGGER)
 	meetingHandler := handlers.NewMeetingHandler(meetingService)
 	transcriptHandler := handlers.NewTranscriptHandler(transcriptService, transcribeService)
+	contextRunes := 12000
+	if value := os.Getenv("RAG_MAX_CONTEXT_RUNES"); value != "" {
+		parsed, err := strconv.Atoi(value)
+		if err != nil || parsed <= 0 {
+			fmt.Println("RAG_MAX_CONTEXT_RUNES must be a positive integer")
+			return
+		}
+		contextRunes = parsed
+	}
+	ragLLM := llmService
+	if strings.EqualFold(cfg.LLM.Provider, "ollama") && ragModel != cfg.LLM.OllamaModel {
+		ragConfig := cfg.LLM
+		ragConfig.OllamaModel = ragModel
+		ragLLM, err = llm.NewLLMService(ragConfig)
+		if err != nil {
+			fmt.Printf("Could not initialize RAG model: %v\n", err)
+			return
+		}
+	}
+	ragService, err := rag.NewService(ragLLM, contextRunes)
+	if err != nil {
+		fmt.Printf("error initializing RAG service: %v\n", err)
+		return
+	}
+	ragHandler := handlers.NewRAGHandler(ragService)
+	chatHandler := handlers.NewChatHandler(chat.NewStore(dbPool))
+	modelManager := modelsettings.NewManager(llm.NewOllamaModels(cfg.LLM.OllamaBaseURL), modelStore)
+	settingsHandler := handlers.NewSettingsHandler(modelManager, modelsettings.Preferences{Generation: cfg.LLM.OllamaModel, RAG: ragModel}, cfg.LLM.OllamaEmbedModel, strings.ToLower(cfg.LLM.Provider))
 
 	fmt.Printf("Starting HTTP server on %s ...\n", serverAddr)
-	if err := router.New(sqlc.New(dbPool), authHandler, recordingHandler, meetingHandler, transcriptHandler).Run(serverAddr); err != nil {
+	if err := router.New(sqlc.New(dbPool), authHandler, recordingHandler, meetingHandler, transcriptHandler, ragHandler, settingsHandler, chatHandler).Run(serverAddr); err != nil {
 		panic(err)
 	}
 }

@@ -16,6 +16,9 @@ func New(
 	recordingHandler *handlers.RecordingHandler,
 	meetingHandler *handlers.MeetingHandler,
 	transcriptHandler *handlers.TranscriptHandler,
+	ragHandler *handlers.RAGHandler,
+	settingsHandler *handlers.SettingsHandler,
+	chatHandler *handlers.ChatHandler,
 ) *gin.Engine {
 	router := gin.Default()
 
@@ -43,12 +46,25 @@ func New(
 
 	protected.POST("/auth/logout", authHandler.Logout)
 	protected.GET("/auth/me", authHandler.Me)
+	protected.POST("/rag/ask", ragHandler.Ask)
+	protected.GET("/rag/conversations", chatHandler.List)
+	protected.POST("/rag/conversations", chatHandler.Create)
+	protected.GET("/rag/conversations/:id", chatHandler.Get)
+	protected.POST("/rag/conversations/:id/messages", chatHandler.Append)
+	protected.GET("/settings/models", settingsHandler.Models)
+	protected.GET("/settings/models/info", settingsHandler.ModelInfo)
+	protected.GET("/settings/hardware", settingsHandler.Hardware)
+	protected.GET("/settings/models/pulls/:id", settingsHandler.PullStatus)
 
 	// admin/owner auth routes
 	admin := protected.Group("")
 	admin.Use(middleware.RequireRoles("owner", "admin"))
 
 	admin.POST("/auth/invitations", authHandler.CreateInvitation)
+	admin.POST("/settings/models/pulls", settingsHandler.PullModel)
+	admin.DELETE("/settings/models/pulls/:id", settingsHandler.CancelPull)
+	admin.DELETE("/settings/models", settingsHandler.DeleteModel)
+	admin.PUT("/settings/models/preferences", settingsHandler.SaveModels)
 	admin.GET("/auth/organization/members", authHandler.ListOrganizationMembers)
 	admin.GET("/auth/users/:id", authHandler.GetUser)
 	admin.PUT("/auth/users/:id", authHandler.UpdateUser)
